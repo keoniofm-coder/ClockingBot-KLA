@@ -67,16 +67,36 @@ function slotGroups(day, slot) {
       const g = groups.get(mid);
       const plats = [...new Set([...g.values()].flatMap((e) => [...e.plats]))];
       const samePlat = [...g.values()].every((e) => e.plats.size === plats.length);
+      // plateformes mélangées : celle de la plupart en tête, les autres sur la ligne de leur chatteur
+      const main = samePlat ? null : mainPlat([...g.values()].map((e) => [...e.plats]));
       const people = [...g.keys()]
         .sort((a, b) => boxIdx(g.get(a).boxes) - boxIdx(g.get(b).boxes) || byId[a].name.localeCompare(byId[b].name, "fr"))
         .map((id) => ({
           id, c: byId[id], boxes: g.get(id).boxes, plats: [...g.get(id).plats],
           off: off.has(id), cut: day.marks?.[`${slot}_${id}`]?.status === "coupure",
         }));
-      return { mid, name: withEmoji(mName(mid)), plats, samePlat, people };
+      return { mid, name: withEmoji(mName(mid)), plats, samePlat, main, people };
     });
   const count = new Set(day.plan.filter((p) => p.slot === slot && byId[p.chatterId] && !off.has(p.chatterId)).map((p) => p.chatterId)).size;
   return { groups: out, count };
+}
+// La plateforme la plus courante (seule) parmi les chatteurs d'une modèle
+function mainPlat(lists) {
+  const n = new Map();
+  for (const l of lists) if (l.length === 1) n.set(l[0], (n.get(l[0]) || 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "fr"))[0]?.[0] || null;
+}
+// Ses plateformes, s'il n'est pas (seulement) sur celle écrite en tête de la modèle
+const platsOf = (g, p) => (g.samePlat || !p.plats.length || (p.plats.length === 1 && p.plats[0] === g.main) ? [] : p.plats);
+const platNote = (g, p) => (platsOf(g, p).length ? ` (${platsOf(g, p).join(" + ")})` : "");
+// Sur le tableau du salon : un rond de la couleur de la plateforme (comme dans l'app), « 🟣 Twizz »
+const PLAT_DOT = [[/telegram|^tg$/i, "🔵"], [/twizz/i, "🟣"], [/uncove/i, "🔴"], [/only ?fans|^of$/i, "🟠"]];
+const platDot = (name) => PLAT_DOT.find(([re]) => re.test(name))?.[1] || "▫️";
+function platTag(g, p) {
+  const l = platsOf(g, p);
+  if (!l.length) return "";
+  const more = g.main && l.includes(g.main);
+  return ` ${more ? "+ " : ""}${l.filter((x) => !more || x !== g.main).map((x) => `${platDot(x)} ${x}`).join(" + ")}`;
 }
 const whoOf = (c) => (c.discordId ? `<@${c.discordId}>` : `**${c.name}**`);
 const tagOf = (p) => (p.off ? " 🏖️" : p.cut ? " ⚡" : "");
@@ -87,9 +107,10 @@ function slotLines(day, slot) {
   const { groups, count } = slotGroups(day, slot);
   const lines = groups.map((g) => {
     const people = g.people.map((p) =>
-      [whoOf(p.c), p.boxes.length ? `**${boxesS(p.boxes)}**` : "", !g.samePlat && p.plats.length ? `(${p.plats.join(" + ")})` : ""].filter(Boolean).join(" ") + tagOf(p)
+      [whoOf(p.c), p.boxes.length ? `**${boxesS(p.boxes)}**` : "", platNote(g, p).trim()].filter(Boolean).join(" ") + tagOf(p)
     );
-    return `**${g.name}**${g.samePlat && g.plats.length ? ` ${g.plats.join(" + ")}` : ""} · ${people.join(" · ")}`;
+    const pl = g.samePlat ? g.plats.join(" + ") : g.main || "";
+    return `**${g.name}**${pl ? ` ${pl}` : ""} · ${people.join(" · ")}`;
   });
   return { lines, count };
 }
@@ -113,7 +134,10 @@ function boxTag(boxes, mName) {
   return `Box : ${l.map(([mid, v]) => `${modelMark(mName(mid))} ${boxesE(v)}`).join(" · ")}`;
 }
 // En-tête d'un modèle : « **ANNA 🍑** · Telegram »
-const modelHead = (g) => `**${g.name.toLocaleUpperCase("fr")}**${g.samePlat && g.plats.length ? ` · ${g.plats.join(" + ")}` : ""}`;
+const modelHead = (g) => {
+  const pl = g.samePlat ? g.plats.join(" + ") : g.main || "";
+  return `**${g.name.toLocaleUpperCase("fr")}**${pl ? ` · ${pl}` : ""}`;
+};
 // Message de début de shift et planning : un chatteur par ligne, « @Atuf · Box : 2️⃣ & 3️⃣ », regroupés par modèle
 function rosterLines(day, slot) {
   const { groups, count } = slotGroups(day, slot);
@@ -121,7 +145,7 @@ function rosterLines(day, slot) {
   for (const g of groups) {
     lines.push(modelHead(g));
     for (const p of g.people)
-      lines.push(`${whoOf(p.c)}${!g.samePlat && p.plats.length ? ` (${p.plats.join(" + ")})` : ""}${p.boxes.length ? ` · ${boxLabel(p.boxes)}` : ""}${tagOf(p)}`);
+      lines.push(`${whoOf(p.c)}${platNote(g, p)}${p.boxes.length ? ` · ${boxLabel(p.boxes)}` : ""}${tagOf(p)}`);
   }
   return { lines, count };
 }
@@ -160,7 +184,7 @@ function planningEmbeds(day, live = {}) {
         ...g.people.map((p) => {
           const e = L?.st?.(p.id) || "";
           // shift commencé : la coupure se voit déjà au pointage (⚡ devant le prénom)
-          return `${e ? `${e} ` : ""}**${p.c.name}**${!g.samePlat && p.plats.length ? ` (${p.plats.join(" + ")})` : ""}${p.boxes.length ? ` · ${boxLabel(p.boxes)}` : ""}${L ? (p.off ? " 🏖️" : "") : tagOf(p)}`;
+          return `${e ? `${e} ` : ""}**${p.c.name}**${platNote(g, p)}${p.boxes.length ? ` · ${boxLabel(p.boxes)}` : ""}${L ? (p.off ? " 🏖️" : "") : tagOf(p)}`;
         }),
       ].join("\n");
     });
@@ -187,6 +211,6 @@ function chunkEmbeds(embeds) {
 }
 
 module.exports = {
-  SLOTS, planningEmbeds, slotLines, rosterLines, slotGroups, chunkEmbeds, dayLabel, boxList, boxesS, boxesT, boxesE, boxLabel, isNum, soloAll, boxIdx, VIP, boxTag, modelHead, modelMark,
+  SLOTS, planningEmbeds, slotLines, rosterLines, slotGroups, chunkEmbeds, dayLabel, boxList, boxesS, boxesT, boxesE, boxLabel, isNum, soloAll, boxIdx, VIP, boxTag, modelHead, modelMark, platTag, platNote,
   setBoxEmojis, BOX_ORDER, cap, withEmoji,
 };
