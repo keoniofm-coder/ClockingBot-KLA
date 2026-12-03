@@ -364,17 +364,18 @@ async function boxView(name, date) {
   const b = await shiftBoard(name, date);
   const byId = Object.fromEntries(b.staff.map((p) => [p.id, p]));
   const { groups, count } = planning.slotGroups(b.day, slot);
-  const who = (x) => {
+  // g : sa modèle (plateformes mélangées : « 🟣 Twizz » après le nom de celui qui n'est pas sur celle de la tête)
+  const who = (x, g) => {
     const p = byId[x.id] || { ...x.c, off: x.off };
     const k = b.stOf(p);
     const t = timesOf(p, k);
-    return `${k === "off" ? "🏖️" : ST[k].e} ${whoOf(x.c)}${t ? ` ${t}` : ""}`;
+    return `${k === "off" ? "🏖️" : ST[k].e} ${whoOf(x.c)}${g ? planning.platTag(g, x) : ""}${t ? ` ${t}` : ""}`;
   };
   // une ligne « Box : 1️⃣ ✅ @Jean ✔️ 19h57 » et son bouton (pas pour un chatteur en day off)
   let seq = 0;
-  const line = (label, x) => {
+  const line = (label, x, g) => {
     const p = byId[x.id] || { ...x.c, off: x.off };
-    const text = `${label} ${who(x)}`;
+    const text = `${label} ${who(x, g)}`;
     if (b.stOf(p) === "off") return { text };
     const back = openCut(p.mark);
     const id = `cb~${date}~${slot}~${x.id}~${(seq++).toString(36)}`;
@@ -400,7 +401,7 @@ async function boxView(name, date) {
     const n = Math.max(Number(b.day.nbox?.[`${slot}|${g.mid}`]) || 0, ...[...held.keys()].filter(planning.isNum).map(Number), 0);
     const head = `## ${planning.modelHead(g)}`;
     const add = (it) => items.push({ ...it, cont: head });
-    const box = (k, label) => (held.get(k) || []).forEach((x) => add(line(`### Box : ${label}`, x)));
+    const box = (k, label) => (held.get(k) || []).forEach((x) => add(line(`### Box : ${label}`, x, g)));
     items.push({ sep: true }, { text: head, keep: true });
     if (held.has("all")) box("all", planning.boxesE(["all"]));
     for (let k = 1; k <= n; k++) {
@@ -409,9 +410,9 @@ async function boxView(name, date) {
     }
     if (held.has("vip")) box("vip", planning.VIP);
     // sans box : celui qui en a une ailleurs sur ce shift reste en petit (son bouton est sur sa ligne de box), les autres ont la leur
-    for (const x of none.filter((x) => !withBox.has(x.id))) add(line("### Sans box :", x));
+    for (const x of none.filter((x) => !withBox.has(x.id))) add(line("### Sans box :", x, g));
     const here = none.filter((x) => withBox.has(x.id));
-    if (here.length) add({ text: `-# Sans box ici : ${here.map(who).join(", ")}` });
+    if (here.length) add({ text: `-# Sans box ici : ${here.map((x) => who(x, g)).join(", ")}` });
   }
   if (extra.length) items.push({ sep: true }, { text: `➕ En plus (pas au planning) : ${extra.map((u) => `<@${u}>`).join(", ")}` });
   const rows = [clockInRow(name, button(`pm_open~${date}~${slot}`, "Modifier le shift", "✏️", ButtonStyle.Primary)), cutRow()];
@@ -700,7 +701,7 @@ function boardLines(b) {
     for (const x of g.people) {
       const p = byId[x.id] || { ...x.c, off: x.off };
       const k = stOf(p);
-      lines.push(`${k === "off" ? "🏖️" : ST[k].e} ${x.c.discordId ? `<@${x.c.discordId}>` : `**${x.c.name}**`}${x.boxes.length ? ` · ${planning.boxLabel(x.boxes)}` : ""} · ${detail(p)}`);
+      lines.push(`${k === "off" ? "🏖️" : ST[k].e} ${x.c.discordId ? `<@${x.c.discordId}>` : `**${x.c.name}**`}${planning.platNote(g, x)}${x.boxes.length ? ` · ${planning.boxLabel(x.boxes)}` : ""} · ${detail(p)}`);
     }
   }
   const due = staff.filter((p) => !p.off);
