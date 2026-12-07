@@ -672,6 +672,38 @@ async function check(d, { now = Date.now(), post = false } = {}) {
   return { ...c, text };
 }
 
+// « Vérifier maintenant » dans l'app (Ventes › Réglages Wysper) : elle écrit config/wysper.checkReq { at, days } ;
+// le bot revérifie ces jours-là tout de suite (sans rien poster sur Discord) puis note checkDone = at dans config/wysperState.
+let reqBusy = false;
+async function checkRequests(now = Date.now()) {
+  if (reqBusy || !enabled() || !KEYS.length) return null;
+  const cfg = (await appSync.getDoc("config", "wysper").catch(() => null)) || {};
+  const req = cfg.checkReq;
+  if (!req?.at) return null;
+  const st = (await appSync.getDoc("config", "wysperState").catch(() => null)) || {};
+  if (num(st.checkDone) >= num(req.at)) return null;
+  reqBusy = true;
+  try {
+    const today = parisParts(now).date;
+    const from = cfg.from || today;
+    let days = (Array.isArray(req.days) ? req.days : []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= from && d <= today);
+    if (!days.length) for (let k = 0; k < 7; k++) if (addDays(today, -k) >= from) days.push(addDays(today, -k));
+    days = [...new Set(days)].sort().slice(-31);
+    let n = 0, noW = 0, err = "";
+    for (const d of days) {
+      const r = await check(d, { now: Date.now(), post: false }).catch((e) => ((err = String(e.message).slice(0, 200)), null));
+      if (r) n++;
+      if (r && r.w == null) noW++;
+    }
+    // Wysper muet : jours comparés avec les ventes déjà reçues par le bot seulement (dit dans l'app)
+    const checkErr = !n ? err || "Wysper n'a pas répondu" : noW ? "Wysper n'a pas répondu : comparé avec les ventes déjà reçues par le bot" : null;
+    await patchState({ checkDone: num(req.at), checkDoneAt: Date.now(), checkDoneN: n, checkErr });
+    return { days: days.length, n };
+  } finally {
+    reqBusy = false;
+  }
+}
+
 // ---------- Temps réel : l'adresse où Wysper envoie chaque paiement ----------
 // Signature : HMAC-SHA256(secret, X-Wysper-Timestamp + "." + corps brut), en-tête « v1=<hex> » (deux pendant une rotation)
 function verify(headers, raw, secret = SECRET, now = Date.now()) {
@@ -774,8 +806,10 @@ function start({ client } = {}) {
   }, { timezone: "Europe/Paris" });
   cron.schedule("5 0 * * *", async () => (await on()) && ver(addDays(today(), -1), true), { timezone: "Europe/Paris" });
   cron.schedule("0 6 * * *", async () => (await on()) && ver(addDays(today(), -1), "changed"), { timezone: "Europe/Paris" });
+  // bouton « Vérifier maintenant » de l'app : regardé toutes les 15 s
+  setInterval(() => checkRequests().then((r) => r && console.log(`Wysper : vérification demandée dans l'app, ${r.n}/${r.days} jour(s)`)).catch((e) => console.error("Wysper (vérif demandée) :", e.message)), 15000);
 }
 
 // clés des agences, pour les stats (wystats.js)
 const keys = () => KEYS.map((a) => ({ id: a.id, key: a.key }));
-module.exports = { start, tick, check, verify, verifyAny, handleEvent, webhookServer, recomputeDay, slim, counted, norm, linkOf, enabled, api, keys, fansOf, _contacts: contacts, _fansSeen: fansSeen };
+module.exports = { start, tick, check, checkRequests, verify, verifyAny, handleEvent, webhookServer, recomputeDay, slim, counted, norm, linkOf, enabled, api, keys, fansOf, _contacts: contacts, _fansSeen: fansSeen };
