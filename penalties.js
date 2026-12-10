@@ -23,11 +23,13 @@ const ctx = {};
 const states = new Map(); // userId -> état du menu en cours
 
 // steps : montant de la 1re, 2e, 3e… faute du mois (0 = avertissement seul) ; au-delà, le dernier montant à chaque fois.
-// Barème de Kéoni du 11 nov. 2026, plus « Pas de relance script » le 21 nov. (le compteur repart à 1 chaque mois).
+// Barème de Kéoni du 11 nov. 2026, plus « Pas de relance script » le 21 nov. et « Abandon de poste » (-10 €) le 10 déc.
+// (le compteur repart à 1 chaque mois).
 const UP_TO = (n) => Array.from({ length: n }, (_, k) => k + 1); // 1, 2, 3… n
 const FAULTS = [
   { k: "retard", l: "Retard de +5 min (non justifié)", e: "⏰", cat: "Présence", steps: UP_TO(15) },
   { k: "absence", l: "Absence non prévenue ou injustifiée", e: "📅", cat: "Présence", steps: [10] },
+  { k: "abandon", l: "Abandon de poste", e: "🚪", cat: "Présence", steps: [10] },
   { k: "coupure", l: "Coupure de courant / internet", e: "🔌", cat: "Présence", steps: [0, 0, 5] },
   { k: "erreur", l: "Erreur de chatting", e: "💬", cat: "Chatting", steps: [0, 2, 3, 5] },
   { k: "inactif", l: "Ne chatte pas pendant son shift", e: "⏸️", cat: "Chatting", steps: [1, 2, 5, 8] },
