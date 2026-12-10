@@ -474,7 +474,8 @@ async function run({ now = Date.now(), force = false, incoming = null, ag = "" }
     ctx.covered = coveredOf(ctx, accts);
     const sig = JSON.stringify(stable([ctx.links, ctx.pid, [...ctx.covered].sort()]));
     const lo = [from, addDays(today, -LINK_DAYS)].sort()[1];
-    if ((st.sig && st.sig !== sig) || force || st.from !== from) for (let d = lo; d <= today; d = addDays(d, 1)) touched.add(d);
+    const relinked = !!st.sig && st.sig !== sig;
+    if (relinked || force || st.from !== from) for (let d = lo; d <= today; d = addDays(d, 1)) touched.add(d);
     // toutes les 10 minutes, aujourd'hui et hier sont refaits (planning changé entre-temps)
     const full = now - (st.fullAt || 0) > 10 * 60e3;
     if (full) [today, addDays(today, -1)].filter((d) => d >= from).forEach((d) => touched.add(d));
@@ -522,6 +523,8 @@ async function run({ now = Date.now(), force = false, incoming = null, ag = "" }
       live: AGENCIES.some((a) => a.secret), key: KEYS.length > 0, fullAt: full ? now : st.fullAt, unknown, raIds,
       accts, acctsAt: ags["1"]?.acctsAt ?? st.acctsAt ?? 0, accAg, ags, models: [...ctx.covered].sort(), fansV: fansV ?? null,
     });
+    // nom relié dans l'app : les jours encore en écart sont revérifiés juste après (sans rien poster), pour passer en ✅
+    if (relinked) for (const [d, c] of Object.entries(st.checks || {})) if (c && !c.ok && d >= lo && d <= today) recheck.add(d);
     return { payments: list.length, days: touched.size, lines, reattribs: nRa };
   } catch (e) {
     console.error("Wysper :", e.message);
@@ -675,6 +678,20 @@ async function check(d, { now = Date.now(), post = false } = {}) {
 // « Vérifier maintenant » dans l'app (Ventes › Réglages Wysper) : elle écrit config/wysper.checkReq { at, days } ;
 // le bot revérifie ces jours-là tout de suite (sans rien poster sur Discord) puis note checkDone = at dans config/wysperState.
 let reqBusy = false;
+const recheck = new Set(); // jours en écart à revérifier après un nom relié (run)
+async function recheckLinked() {
+  if (reqBusy || !recheck.size || !enabled() || !KEYS.length) return null;
+  reqBusy = true;
+  try {
+    const days = [...recheck].sort();
+    recheck.clear();
+    let n = 0;
+    for (const d of days) if (await check(d, { now: Date.now(), post: false }).catch((e) => (console.warn("Wysper (revérif) :", e.message), null))) n++;
+    return { days: days.length, n };
+  } finally {
+    reqBusy = false;
+  }
+}
 async function checkRequests(now = Date.now()) {
   if (reqBusy || !enabled() || !KEYS.length) return null;
   const cfg = (await appSync.getDoc("config", "wysper").catch(() => null)) || {};
@@ -807,9 +824,18 @@ function start({ client } = {}) {
   cron.schedule("5 0 * * *", async () => (await on()) && ver(addDays(today(), -1), true), { timezone: "Europe/Paris" });
   cron.schedule("0 6 * * *", async () => (await on()) && ver(addDays(today(), -1), "changed"), { timezone: "Europe/Paris" });
   // bouton « Vérifier maintenant » de l'app : regardé toutes les 15 s
-  setInterval(() => checkRequests().then((r) => r && console.log(`Wysper : vérification demandée dans l'app, ${r.n}/${r.days} jour(s)`)).catch((e) => console.error("Wysper (vérif demandée) :", e.message)), 15000);
+  setInterval(async () => {
+    try {
+      const r = await checkRequests();
+      if (r) console.log(`Wysper : vérification demandée dans l'app, ${r.n}/${r.days} jour(s)`);
+      const q = await recheckLinked();
+      if (q) console.log(`Wysper : nom relié, ${q.n}/${q.days} jour(s) en écart revérifié(s)`);
+    } catch (e) {
+      console.error("Wysper (vérif demandée) :", e.message);
+    }
+  }, 15000);
 }
 
 // clés des agences, pour les stats (wystats.js)
 const keys = () => KEYS.map((a) => ({ id: a.id, key: a.key }));
-module.exports = { start, tick, check, checkRequests, verify, verifyAny, handleEvent, webhookServer, recomputeDay, slim, counted, norm, linkOf, enabled, api, keys, fansOf, _contacts: contacts, _fansSeen: fansSeen };
+module.exports = { start, tick, check, checkRequests, recheckLinked, _recheck: recheck, verify, verifyAny, handleEvent, webhookServer, recomputeDay, slim, counted, norm, linkOf, enabled, api, keys, fansOf, _contacts: contacts, _fansSeen: fansSeen };
