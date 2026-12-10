@@ -1,11 +1,11 @@
 // ================== 💸 PRIMES DU MOIS, CALCULÉES TOUTES SEULES ==================
-// Barème de Kéoni (22 nov. 2026, revu à 3 h 39), d'après les chiffres de l'app pour le mois :
-//   📅 0 absence dans le mois : 3 €                 (Pointage : absences, sauf les jours de day off)
-//   🔓 25/30 % d'unlock PPV ou plus : 1,50 €/2,50 € (Wysper : PPV payés sur PPV envoyés, tous ses comptes Wysper)
-//   💬 Temps de réponse sous 1 min 30 : 2 €         (Wysper : médiane du jour, moyenne du mois pondérée par les réponses)
-//   🔌 Moins de 5 coupures : 2 €                    (Pointage : shifts avec une coupure)
-//   ⏰ Moins de 2 retards : 1,50 €                  (Pointage : retards, aussi ceux d'un shift passé ensuite en coupure)
+// Barème de Kéoni (baissé le 10 déc. 2026, plus de prime coupures), d'après les chiffres de l'app pour le mois :
+//   📅 0 absence dans le mois : 2 €                 (Pointage : absences, sauf les jours de day off)
+//   🔓 25/30 % d'unlock PPV ou plus : 1 €/2 €       (Wysper : PPV payés sur PPV envoyés, tous ses comptes Wysper)
+//   💬 Temps de réponse sous 1 min 30 : 1,50 €      (Wysper : médiane du jour, moyenne du mois pondérée par les réponses)
+//   ⏰ Moins de 2 retards : 1 €                     (Pointage : retards, aussi ceux d'un shift passé ensuite en coupure)
 //   📨 Apport de candidature confirmé : 2 €        (à la main : 🛠️ Admin › 💸 Primes, choix « Candidature confirmée »)
+// Un mois déjà écrit (primesLive/<mois>.writtenAt) garde son barème : 📊 Primes en cours le montre tel qu'il a été payé.
 // Comptent : les chatteurs actifs qui ont au moins un shift pointé dans le mois (présent, retard ou coupure).
 // Pour les toucher, il faut avoir travaillé au moins 20 jours dans le mois (jours avec un shift pointé ; PRIMES_MIN_DAYS).
 // Le 1er à 10 h, les primes du mois qui vient de finir sont écrites dans l'app (primes/<mois>-auto-<chatteur>-<critère>,
@@ -25,11 +25,10 @@ const num = (v) => Number(v) || 0;
 
 // rule : la règle en court pour l'app ; tiers : paliers [minimum, montant] (le plus haut atteint compte)
 const BAREME = [
-  { k: "abs", e: "📅", l: "0 absence dans le mois", short: "0 absence", rule: "0 absence", amount: 3, ok: (s) => s.abs === 0 },
-  { k: "unlock", e: "🔓", l: "25/30 % d'unlock PPV ou plus", short: "Unlock PPV 25/30 %", rule: "25 % ou plus", amount: 2.5, tiers: [[25, 1.5], [30, 2.5]], ok: (s) => s.rate != null && s.rate >= 25 },
-  { k: "rt", e: "💬", l: "Temps de réponse sous 1 min 30", short: "Réponse sous 1 min 30", rule: "sous 1 min 30", amount: 2, ok: (s) => s.rt != null && s.rt < 90 },
-  { k: "cut", e: "🔌", l: "Moins de 5 coupures", short: "Moins de 5 coupures", rule: "moins de 5", amount: 2, ok: (s) => s.cut < 5 },
-  { k: "ret", e: "⏰", l: "Moins de 2 retards", short: "Moins de 2 retards", rule: "moins de 2", amount: 1.5, ok: (s) => s.ret < 2 },
+  { k: "abs", e: "📅", l: "0 absence dans le mois", short: "0 absence", rule: "0 absence", amount: 2, ok: (s) => s.abs === 0 },
+  { k: "unlock", e: "🔓", l: "25/30 % d'unlock PPV ou plus", short: "Unlock PPV 25/30 %", rule: "25 % ou plus", amount: 2, tiers: [[25, 1], [30, 2]], ok: (s) => s.rate != null && s.rate >= 25 },
+  { k: "rt", e: "💬", l: "Temps de réponse sous 1 min 30", short: "Réponse sous 1 min 30", rule: "sous 1 min 30", amount: 1.5, ok: (s) => s.rt != null && s.rt < 90 },
+  { k: "ret", e: "⏰", l: "Moins de 2 retards", short: "Moins de 2 retards", rule: "moins de 2", amount: 1, ok: (s) => s.ret < 2 },
 ];
 // montant d'un critère pour un chatteur (palier le plus haut atteint) et son libellé court
 const tierOf = (b, s) => (b.tiers ? [...b.tiers].reverse().find(([m]) => num(s.rate) >= m) : null);
@@ -40,8 +39,9 @@ const amtTxt = (b) => (b.tiers ? b.tiers.map(([, a]) => money(a)).join(" / ") : 
 const CANDIDATURE = { k: "candidature", e: "📨", l: "Apport de candidature confirmé", amount: 2 };
 // minimum de jours travaillés dans le mois (Kéoni, 22 nov. 2026 : 20 jours)
 const CFG = { minDays: Number(process.env.PRIMES_MIN_DAYS) || 20 };
-const baremeTxt = () => [...BAREME, CANDIDATURE].map((b) => `${b.e} ${b.l} : **${amtTxt(b)}**`).join("\n") +
-  `\n-# 🗓️ Il faut au moins ${CFG.minDays} jours travaillés dans le mois pour toucher les primes du barème.`;
+// bar : le barème à montrer (celui d'un mois déjà payé, gardé dans primesLive, ou celui d'aujourd'hui)
+const baremeTxt = (bar = [...BAREME, CANDIDATURE], min = CFG.minDays) => bar.map((b) => `${b.e} ${b.l} : **${amtTxt(b)}**`).join("\n") +
+  `\n-# 🗓️ Il faut au moins ${min} jours travaillés dans le mois pour toucher les primes du barème.`;
 
 // jour de travail (coupé à 2 h), mois, dernier jour d'un mois
 const workDay = (t = Date.now()) => parisParts(t - 121 * 60e3).date;
@@ -190,22 +190,44 @@ async function writeMonth(m, t = Date.now()) {
 const mark = (ok) => (ok ? "✅" : "❌");
 // jours travaillés : ✅ assez, ⏳ encore possible, ❌ trop tard
 const daysTxt = (r, min) => `🗓️ ${r.elig ? `${r.days} jours ✅` : `${r.days}/${min} jours ${r.reach ? "⏳" : "❌"}`}`;
-function lineOf(r, manual, min = CFG.minDays) {
-  const has = (k) => r.ok.includes(k);
+// chiffre du chatteur pour chaque critère, et la légende du bas (seulement les critères du barème)
+const VAL = {
+  abs: (r) => `📅 ${num(r.abs)}`,
+  ret: (r) => `⏰ ${num(r.ret)}`,
+  cut: (r) => `🔌 ${num(r.cut)}`,
+  unlock: (r) => `🔓 ${r.rate == null ? "pas de PPV" : pct(r.rate)}`,
+  rt: (r) => `💬 ${r.rt == null ? "pas de chiffres" : dur(r.rt)}`,
+};
+const LEG = { abs: "📅 absences", ret: "⏰ retards", cut: "🔌 coupures", unlock: "🔓 unlock PPV", rt: "💬 temps de réponse" };
+function lineOf(r, manual, min = CFG.minDays, bar = BAREME) {
+  const has = (k) => (r.ok || []).includes(k);
   const extra = manual?.length ? ` · 📨 +${money(manual.reduce((a, p) => a + num(p.amount), 0))}` : "";
   // en gras : à payer ; normal : si les jours sont atteints d'ici la fin du mois ; barré : trop tard
   const tot = r.elig ? `**${money(r.total)}**` : r.reach ? money(r.total) : `~~${money(r.total)}~~`;
   return [
     `**${r.name}** · ${tot}${extra} · ${daysTxt(r, min)}`,
-    `-# 📅 ${r.abs} ${mark(has("abs"))} · ⏰ ${r.ret} ${mark(has("ret"))} · 🔌 ${r.cut} ${mark(has("cut"))} · 🔓 ${r.rate == null ? "pas de PPV" : pct(r.rate)} ${mark(has("unlock"))} · 💬 ${r.rt == null ? "pas de chiffres" : dur(r.rt)} ${mark(has("rt"))}`,
+    `-# ${bar.filter((b) => VAL[b.k]).map((b) => `${VAL[b.k](r)} ${mark(has(b.k))}`).join(" · ")}`,
   ].join("\n");
 }
+// les chiffres gardés d'un mois déjà écrit, sous la forme de monthStats
+const frozenStats = (d, m) => ({
+  month: m, upTo: d.upTo || lastDay(m), end: lastDay(m), done: true, minDays: num(d.minDays) || CFG.minDays, frozen: true,
+  bareme: Array.isArray(d.bareme) && d.bareme.length ? d.bareme : null,
+  rows: Object.entries(d.rows || {}).map(([cid, r]) => ({ ...r, cid, total: num(r.total), elig: r.elig ?? true, reach: r.reach ?? true })),
+});
 async function liveView(st) {
   const now = Date.now();
   const cur = workDay(now).slice(0, 7);
   const m = (st.month ||= cur);
-  const [s, primes] = await Promise.all([monthStats(m, now), appSync.primesIn(m).catch(() => [])]);
-  saveLive(s).catch((e) => console.warn("Primes (app) :", e.message));
+  // mois déjà écrit : les chiffres et le barème tels qu'ils ont été payés (gardés dans primesLive)
+  const kept = await appSync.getDoc("primesLive", m).catch(() => null);
+  const [s, primes] = await Promise.all([
+    kept?.writtenAt && kept.rows ? frozenStats(kept, m) : monthStats(m, now),
+    appSync.primesIn(m).catch(() => []),
+  ]);
+  if (!s.frozen) saveLive(s).catch((e) => console.warn("Primes (app) :", e.message));
+  const bar = s.bareme || [...BAREME, CANDIDATURE];
+  const crit = bar.filter((b) => !b.manual && b.k !== CANDIDATURE.k);
   const manual = primes.filter((p) => !p.auto);
   const manBy = (r) => manual.filter((p) => p.chatterId === r.cid);
   // à payer : ceux qui ont leurs jours ; possible : tout le monde, sans la règle des jours
@@ -213,15 +235,15 @@ async function liveView(st) {
   const all = s.rows.reduce((a, r) => a + r.total, 0);
   const r2 = (v) => Math.round(v * 100) / 100;
   const man = manual.reduce((a, p) => a + (p.currency === "USD" ? 0 : num(p.amount)), 0);
-  const lines = s.rows.map((r) => lineOf(r, manBy(r)));
+  const lines = s.rows.map((r) => lineOf(r, manBy(r), s.minDays, crit));
   let desc = lines.join("\n");
   if (desc.length > 3900) desc = desc.slice(0, desc.lastIndexOf("\n**", 3900)) + "\n…";
   const embed = new EmbedBuilder()
     .setColor(0x4cc992)
     .setTitle(`📊 Primes ${ofMonth(m)}${s.done ? "" : ` · en cours, jusqu'au ${dayShort(s.upTo)}`}`)
     .setDescription(desc || "_Personne n'a encore de shift pointé ce mois-ci._")
-    .addFields({ name: "Barème", value: baremeTxt() })
-    .setFooter({ text: `À payer : ${money(r2(auto + man))}${man ? ` (dont ${money(man)} à la main)` : ""}${all !== auto ? ` · possible sans la règle des ${s.minDays} jours : ${money(r2(all + man))}` : ""} · 🗓️ jours travaillés (${s.minDays} minimum, ⏳ encore possible) · 📅 absences · ⏰ retards · 🔌 coupures · 🔓 unlock PPV · 💬 temps de réponse` });
+    .addFields({ name: "Barème", value: baremeTxt(bar, s.minDays) })
+    .setFooter({ text: `À payer : ${money(r2(auto + man))}${man ? ` (dont ${money(man)} à la main)` : ""}${all !== auto ? ` · possible sans la règle des ${s.minDays} jours : ${money(r2(all + man))}` : ""} · 🗓️ jours travaillés (${s.minDays} minimum, ⏳ encore possible)${crit.filter((b) => LEG[b.k]).map((b) => ` · ${LEG[b.k]}`).join("")}` });
   return {
     content: st.note || "",
     embeds: [embed],
