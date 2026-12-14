@@ -6,6 +6,7 @@
 //    Telegram (GET /stats/hours relu chaque minute : messages envoyés par membre, reçus par compte)
 // Une alerte par absence dans le salon Activité Chatteurs (ACTIVITY_CHANNEL_ID, le même que les arrivées et départs
 // du vocal), modifiée à son retour (« ✅ … · 📴 sans écran 8 min (21h04 → 21h12) »).
+// Seulement pendant les heures de son shift (un clock out oublié après la fin du shift ne compte pas).
 // Rien pendant une coupure ; pendant un 🔋 Backup (courant coupé), seulement les messages.
 // Chaque absence est notée dans l'app pour le Suivi des chatteurs :
 // afk/<jour du shift>.list[id] = { cid, uid, name, k: "ecran" | "msg", why, from, to, min, slot, end }
@@ -24,7 +25,7 @@ const EDIT_EVERY = 2 * 60e3; // la durée d'une alerte en cours est remise à jo
 const ACC_RECENT = 6 * 3600e3; // comptes Telegram où il a écrit dans les 6 dernières heures
 
 // Fourni par index.js : client, getData(), saveData(), fmtTime(t), nameOf(uid), namesOf(uid),
-// shiftOf(uid) -> { label: « 🌆 SOIR · Anna 🍑 », slot, date }, note(payload) (une annonce du salon box)
+// shiftOf(uid) -> { label: « 🌆 SOIR · Anna 🍑 », slot, date, start, end }, note(payload) (une annonce du salon box)
 const ctx = {};
 const num = (v) => Number(v) || 0;
 const sid = (v) => (v == null ? "" : String(v));
@@ -52,6 +53,7 @@ const wy = {
   recvC: new Map(), // compte -> messages de fans reçus depuis que le bot regarde
   accOf: new Map(), // membre -> Map(compte -> heure de sa dernière heure d'activité)
   names: new Map(), // membre -> nom Wysper
+  log: [], // [heure, membres qui ont écrit, comptes qui ont reçu] des 60 derniers relevés (config/afkState)
 };
 
 // ---------- Wysper ----------
@@ -61,7 +63,7 @@ async function pollWysper(now = Date.now()) {
   if (!keys.length) return false;
   const today = parisParts(now).date;
   const q = { from: addDays(today, -1), to: today, tz: "Europe/Paris" };
-  let any = false;
+  let any = false, nS = 0, nR = 0;
   for (const a of keys) {
     let r;
     try {
@@ -76,7 +78,7 @@ async function pollWysper(now = Date.now()) {
       const acc = sid(x.account?.telegram_id);
       if (!acc || !x.hour) continue;
       const k = `${a.id}|${acc}|${x.hour}`, v = num(x.received), p = wy.recv.get(k);
-      if (!first && v > (p ?? 0)) wy.recvC.set(acc, (wy.recvC.get(acc) || 0) + v - (p ?? 0));
+      if (!first && v > (p ?? 0)) { wy.recvC.set(acc, (wy.recvC.get(acc) || 0) + v - (p ?? 0)); nR++; }
       if (p == null || v > p) wy.recv.set(k, v);
     }
     for (const x of r.members || []) {
@@ -88,7 +90,7 @@ async function pollWysper(now = Date.now()) {
       if (num(x.sent) > 0 && !(m.get(acc) >= hs)) m.set(acc, hs);
       wy.accOf.set(u, m);
       const k = `${a.id}|${u}|${acc}|${x.hour}`, v = num(x.sent), p = wy.sent.get(k);
-      if (!first && v > (p ?? 0)) wy.sentAt.set(u, now);
+      if (!first && v > (p ?? 0)) { wy.sentAt.set(u, now); nS++; }
       if (p == null || v > p) wy.sent.set(k, v);
     }
     wy.seeded.add(a.id);
@@ -96,7 +98,11 @@ async function pollWysper(now = Date.now()) {
   // heures de plus de deux jours : plus dans la fenêtre relue
   const old = now - 50 * 3600e3;
   for (const mp of [wy.sent, wy.recv]) for (const k of mp.keys()) if (Date.parse(k.slice(k.lastIndexOf("|") + 1)) < old) mp.delete(k);
-  if (any) wy.ok = now;
+  if (any) {
+    wy.ok = now;
+    wy.log.push([now, nS, nR]);
+    if (wy.log.length > 60) wy.log.splice(0, wy.log.length - 60);
+  }
   return any;
 }
 
@@ -184,16 +190,17 @@ const END = {
   cut: (a) => `⚡ <@${a.uid}> en coupure`,
   bk: (a) => `🔋 <@${a.uid}> sur backup`,
   out: (a) => `❌ <@${a.uid}> clock out`,
+  fin: (a) => `⏹️ <@${a.uid}> fin du shift`,
 };
 function text(a, now) {
   const kind = a.k === "msg" ? "msg" : a.why;
   if (!a.end) {
-    const since = a.fromClock ? `depuis son clock in à ${hm(a.from)}` : `depuis ${hm(a.from)}`;
+    const since = a.fromClock ? `depuis son clock in à ${hm(a.from)}` : a.fromStart ? `depuis le début du shift à ${hm(a.from)}` : `depuis ${hm(a.from)}`;
     // l'écran : il a changé d'état depuis l'alerte (quitté le vocal, ou revenu sans partager)
     const moved = a.k !== "msg" && a.why0 && a.why !== a.why0;
     const head = moved
       ? `${a.why === "vocal" ? `🔇 <@${a.uid}> **n'est plus dans le vocal**` : `📴 <@${a.uid}> **est revenu dans le vocal sans partager son écran**`} · sans écran ${since}`
-      : `${HEAD[kind](a.uid, a.fromClock)} ${since}`;
+      : `${HEAD[kind](a.uid, a.fromClock || a.fromStart)} ${since}`;
     return [`${head} (${dur(a.from, now)})`,
       a.k === "msg" && a.fans ? `${a.fans} message${a.fans > 1 ? "s" : ""} de fans reçu${a.fans > 1 ? "s" : ""} depuis` : "", a.label].filter(Boolean).join(" · ");
   }
@@ -243,6 +250,14 @@ async function close(w, part, reason, end) {
   const a = w[part].alert;
   if (!a) return;
   w[part].alert = null;
+  // ouverte après la fin de son shift (clock out oublié) : ce n'était pas une absence, elle disparaît
+  if (reason === "fin" && a.from >= end - 60e3) {
+    const ch = a.msgId ? await channel() : null;
+    if (ch) await ch.messages.delete(a.msgId).catch((e) => console.error("Alerte AFK (suppression) :", e.message));
+    if (appSync.enabled() && a.date) await appSync.mergeDoc("afk", a.date, { date: a.date, list: { [a.id]: null } }, { date: a.date, list: {} }).catch((e) => console.error("AFK (app) :", e.message));
+    persist();
+    return;
+  }
   a.end = Math.max(a.from + 60e3, end);
   a.reason = reason;
   await send(a, end);
@@ -255,7 +270,7 @@ async function refresh(a, now, patch = {}) {
 }
 
 // ---------- Le regard toutes les 30 s ----------
-let busy = false, restored = false;
+let busy = false, restored = false, stateAt = 0;
 async function tick(now = Date.now()) {
   if (OFF || busy) return null;
   busy = true;
@@ -273,6 +288,12 @@ async function tick(now = Date.now()) {
       }
     }
     if (now - wy.at >= WY_EVERY) await pollWysper(now).catch((e) => console.warn("AFK (Wysper) :", e.message));
+    if (appSync.enabled() && now - stateAt >= 5 * 60e3) {
+      stateAt = now;
+      const open = [...W].flatMap(([uid, w]) => ["scr", "msg"].filter((p) => w[p].alert).map((p) => [uid, p, w[p].alert.from]));
+      appSync.putDoc("config", "afkState", { at: now, startedAt, wyOk: wy.ok, polls: wy.log.slice(-30), open, min: MIN })
+        .catch((e) => console.warn("AFK (état) :", e.message));
+    }
     // clock out : ses alertes se ferment
     for (const [uid, w] of [...W]) {
       const s = sessions[uid];
@@ -290,17 +311,24 @@ async function tick(now = Date.now()) {
     let n = 0;
     for (const uid of uids) {
       const s = sessions[uid];
+      const sh = ctx.shiftOf(uid) || {};
       let w = W.get(uid);
       if (!w) {
-        const t0 = Math.max(s.clockIn, startedAt);
+        const t0 = Math.max(s.clockIn, startedAt, sh.start || 0);
         w = { clockIn: s.clockIn, scr: { ok: t0, seen: false, alert: null }, msg: { last: t0, base: null, alert: null } };
         W.set(uid, w);
       }
       const c = appSync.enabled() ? await appSync.chatterOf(uid, ctx.namesOf(uid), false).catch(() => null) : null;
       const cid = c?.id || "";
       const mk = (marks && cid && marks.get(cid)) || {};
-      const sh = ctx.shiftOf(uid) || {};
       const base = { uid, cid, slot: sh.slot, date: sh.date, label: sh.label || "" };
+      // hors des heures de son shift (avant le début, ou clock out oublié après la fin) : rien
+      if (sh.start && (now < sh.start || now >= sh.end)) {
+        for (const p of ["scr", "msg"]) await close(w, p, "fin", Math.min(now, sh.end));
+        w.scr.ok = now; w.msg.last = now; w.msg.base = null;
+        continue;
+      }
+      const near = (t, ref) => ref && t - ref < 60e3 && t >= ref - 1000;
       // en coupure : rien n'est compté, l'absence repart de zéro à son retour
       if (mk.cut) {
         for (const p of ["scr", "msg"]) await close(w, p, "cut", Math.min(now, mk.cut));
@@ -318,7 +346,7 @@ async function tick(now = Date.now()) {
         } else if (w.scr.alert) {
           await refresh(w.scr.alert, now, { why, vocal: w.scr.alert.vocal || why === "vocal" });
         } else if (now - w.scr.ok >= MS && marks) {
-          await open(w, "scr", { ...base, k: "scr", why, why0: why, vocal: why === "vocal", from: w.scr.ok, fromClock: !w.scr.seen && w.scr.ok === s.clockIn }, now);
+          await open(w, "scr", { ...base, k: "scr", why, why0: why, vocal: why === "vocal", from: w.scr.ok, fromClock: !w.scr.seen && near(w.scr.ok, s.clockIn), fromStart: !w.scr.seen && !near(w.scr.ok, s.clockIn) && near(w.scr.ok, sh.start) }, now);
           n++;
         }
       }
@@ -332,6 +360,7 @@ async function tick(now = Date.now()) {
           const last = Math.max(w.msg.last, ...mems.map((u) => wy.sentAt.get(u) || 0));
           if (last > w.msg.last) {
             w.msg.last = last;
+            w.msg.seen = true;
             w.msg.base = null;
             await close(w, "msg", "back", last);
           }
@@ -340,7 +369,7 @@ async function tick(now = Date.now()) {
           const fans = [...accs].reduce((x, acc) => x + (wy.recvC.get(acc) || 0) - w.msg.base[acc], 0);
           if (w.msg.alert) await refresh(w.msg.alert, now, { fans: Math.max(w.msg.alert.fans || 0, fans) });
           else if (now - w.msg.last >= MS && fans > 0 && marks) {
-            await open(w, "msg", { ...base, k: "msg", fans, from: w.msg.last, fromClock: w.msg.last === s.clockIn }, now);
+            await open(w, "msg", { ...base, k: "msg", fans, from: w.msg.last, fromClock: !w.msg.seen && near(w.msg.last, s.clockIn), fromStart: !w.msg.seen && !near(w.msg.last, s.clockIn) && near(w.msg.last, sh.start) }, now);
             n++;
           }
         }
@@ -377,7 +406,7 @@ function start() {
 module.exports = {
   ctx, start, tick, onVoice, pollWysper, CHANNEL_ID, MIN,
   _state: { W, wy }, _reset: (t = Date.now()) => {
-    startedAt = t; W.clear(); planC.clear(); appC = { at: 0, v: null }; chan = null; chanTry = 0; warned = false; restored = false; busy = false;
+    startedAt = t; W.clear(); planC.clear(); appC = { at: 0, v: null }; chan = null; chanTry = 0; warned = false; restored = false; busy = false; stateAt = 0; wy.log.length = 0;
     Object.assign(wy, { at: 0, ok: 0 }); wy.seeded.clear(); for (const k of ["sent", "recv", "sentAt", "recvC", "accOf", "names"]) wy[k].clear();
   },
 };
