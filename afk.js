@@ -2,14 +2,20 @@
 // Pendant leur shift (clock in), les chatteurs restent dans un vocal avec leur écran partagé (EN DIRECT).
 // Le bot regarde toutes les 30 secondes :
 //  - 📴 Écran : dans un vocal sans partager son écran, ou 🔇 pas dans un vocal, depuis AFK_MIN minutes (5)
-//  - 💤 Messages : aucun message envoyé sur Wysper depuis AFK_MIN minutes alors que des fans ont écrit sur ses comptes
-//    Telegram (GET /stats/hours relu chaque minute : messages envoyés par membre, reçus par compte)
+//  - 💤 Messages (AFK_MSG_MIN minutes, AFK_MIN par défaut) : aucun message envoyé sur Wysper alors qu'il y avait du
+//    travail pour lui (GET /stats/hours relu chaque minute : messages envoyés par membre et par compte, reçus par compte).
+//    Wysper ne donne les messages reçus que par compte (la modèle), pas par box : une box calme ne doit pas passer pour AFK.
+//    Donc pendant son silence, sur ses comptes Telegram : au moins FAN_MIN (3) messages de fans, ET si d'autres membres
+//    travaillent sur ces comptes (ils y ont écrit ces 30 dernières minutes), au moins la moitié d'entre eux ont envoyé
+//    PEER_MIN (3) messages ou plus pendant ce temps (le trafic arrive bien dans les box). Seul sur le compte : les fans suffisent.
+//    AFK_MSG=off coupe cette alerte (ses alertes déjà notées sont alors retirées de l'app).
 // Une alerte par absence dans le salon Activité Chatteurs (ACTIVITY_CHANNEL_ID, le même que les arrivées et départs
 // du vocal), modifiée à son retour (« ✅ … · 📴 sans écran 8 min (21h04 → 21h12) »).
 // Seulement pendant les heures de son shift (un clock out oublié après la fin du shift ne compte pas).
 // Rien pendant une coupure ; pendant un 🔋 Backup (courant coupé), seulement les messages.
 // Chaque absence est notée dans l'app pour le Suivi des chatteurs :
-// afk/<jour du shift>.list[id] = { cid, uid, name, k: "ecran" | "msg", why, from, to, min, slot, end }
+// afk/<jour du shift>.list[id] = { cid, uid, name, k: "ecran" | "msg", why, from, to, min, slot, end, v }
+// (v: 2 sur les alertes « messages » qui regardent les collègues ; celles d'avant, sans v, sont retirées une fois)
 const appSync = require("./app-sync");
 const wysper = require("./wysper");
 
@@ -17,6 +23,12 @@ const { addDays, parisParts } = appSync;
 const OFF = /^(off|0|non|false)$/i.test((process.env.AFK || "").trim());
 const MIN = Math.max(1, Number(process.env.AFK_MIN ?? 5) || 5);
 const MS = MIN * 60e3;
+const MSG_ON = !/^(off|0|non|false)$/i.test((process.env.AFK_MSG || "").trim());
+const MSG_MS = Math.max(1, Number(process.env.AFK_MSG_MIN ?? MIN) || MIN) * 60e3;
+const FAN_MIN = 3; // messages de fans sur ses comptes pendant son silence
+const PEER_MIN = 3; // messages envoyés par un collègue pendant son silence pour dire qu'il est occupé
+const TEAM_WIN = 30 * 60e3; // collègues = autres membres qui ont écrit sur ses comptes ces 30 dernières minutes
+const MSG_V = 2; // version de la règle des alertes « messages »
 const CHANNEL_ID = (process.env.ACTIVITY_CHANNEL_ID ?? "1582032763261943809").trim();
 const EVERY = 30e3; // regard sur les vocaux et les clock in
 const WY_EVERY = 60e3; // Wysper relu chaque minute
@@ -41,8 +53,8 @@ const hm = (t) => ctx.fmtTime(t);
 
 // ---------- État ----------
 let startedAt = Date.now();
-// uid -> { clockIn, scr: { ok, seen, alert }, msg: { last, base, alert } } : ok = dernier instant où son écran était
-// visible (ou son clock in), last = son dernier message Wysper (ou son clock in), base = reçus par compte à ce moment-là
+// uid -> { clockIn, scr: { ok, seen, alert }, msg: { last, seen, alert } } : ok = dernier instant où son écran était
+// visible (ou son clock in), last = son dernier message Wysper (ou son clock in)
 const W = new Map();
 // Wysper : compteurs vus au dernier relevé
 const wy = {
@@ -50,9 +62,11 @@ const wy = {
   sent: new Map(), // « agence|membre|compte|heure » -> messages envoyés
   recv: new Map(), // « agence|compte|heure » -> messages reçus
   sentAt: new Map(), // membre -> heure de son dernier message vu
-  recvC: new Map(), // compte -> messages de fans reçus depuis que le bot regarde
   accOf: new Map(), // membre -> Map(compte -> heure de sa dernière heure d'activité)
   names: new Map(), // membre -> nom Wysper
+  accName: new Map(), // compte -> nom de la modèle sur Wysper
+  evS: [], // [heure du relevé, membre, compte, messages envoyés en plus] des 6 dernières heures
+  evR: [], // [heure du relevé, compte, messages de fans en plus]
   log: [], // [heure, membres qui ont écrit, comptes qui ont reçu] des 60 derniers relevés (config/afkState)
 };
 
@@ -77,8 +91,9 @@ async function pollWysper(now = Date.now()) {
     for (const x of r.hours || []) {
       const acc = sid(x.account?.telegram_id);
       if (!acc || !x.hour) continue;
+      if (x.account?.name) wy.accName.set(acc, x.account.name);
       const k = `${a.id}|${acc}|${x.hour}`, v = num(x.received), p = wy.recv.get(k);
-      if (!first && v > (p ?? 0)) { wy.recvC.set(acc, (wy.recvC.get(acc) || 0) + v - (p ?? 0)); nR++; }
+      if (!first && v > (p ?? 0)) { wy.evR.push([now, acc, v - (p ?? 0)]); nR++; }
       if (p == null || v > p) wy.recv.set(k, v);
     }
     for (const x of r.members || []) {
@@ -90,7 +105,7 @@ async function pollWysper(now = Date.now()) {
       if (num(x.sent) > 0 && !(m.get(acc) >= hs)) m.set(acc, hs);
       wy.accOf.set(u, m);
       const k = `${a.id}|${u}|${acc}|${x.hour}`, v = num(x.sent), p = wy.sent.get(k);
-      if (!first && v > (p ?? 0)) { wy.sentAt.set(u, now); nS++; }
+      if (!first && v > (p ?? 0)) { wy.sentAt.set(u, now); wy.evS.push([now, u, acc, v - (p ?? 0)]); nS++; }
       if (p == null || v > p) wy.sent.set(k, v);
     }
     wy.seeded.add(a.id);
@@ -98,12 +113,31 @@ async function pollWysper(now = Date.now()) {
   // heures de plus de deux jours : plus dans la fenêtre relue
   const old = now - 50 * 3600e3;
   for (const mp of [wy.sent, wy.recv]) for (const k of mp.keys()) if (Date.parse(k.slice(k.lastIndexOf("|") + 1)) < old) mp.delete(k);
+  for (const ev of [wy.evS, wy.evR]) { const i = ev.findIndex((e) => e[0] >= now - ACC_RECENT); ev.splice(0, i < 0 ? ev.length : i); }
   if (any) {
     wy.ok = now;
     wy.log.push([now, nS, nR]);
     if (wy.log.length > 60) wy.log.splice(0, wy.log.length - 60);
   }
   return any;
+}
+
+// Travail pour lui pendant son silence (depuis since), sur ses comptes : messages des fans, et ce que les autres
+// membres qui travaillent sur ces comptes ont envoyé. ok = de quoi dire qu'il aurait dû répondre.
+function traffic(mems, accs, since, now) {
+  const me = new Set(mems);
+  let fans = 0;
+  for (const [t, acc, n] of wy.evR) if (t > since && accs.has(acc)) fans += n;
+  const peers = new Map(), team = new Set();
+  for (const [t, u, acc, n] of wy.evS) {
+    if (me.has(u) || !accs.has(acc)) continue;
+    if (t > Math.min(since, now - TEAM_WIN)) team.add(u);
+    if (t > since) peers.set(u, (peers.get(u) || 0) + n);
+  }
+  const busy = [...peers.values()].filter((n) => n >= PEER_MIN).length;
+  const sent = [...peers.values()].reduce((x, n) => x + n, 0);
+  const ok = fans >= FAN_MIN && (!team.size || busy >= Math.ceil(team.size / 2));
+  return { fans, team: team.size, busy, sent, ok };
 }
 
 // Liens de l'app (cache 5 min) : nom Wysper -> chatteur, modèle -> comptes Telegram de l'agence
@@ -192,6 +226,10 @@ const END = {
   out: (a) => `❌ <@${a.uid}> clock out`,
   fin: (a) => `⏹️ <@${a.uid}> fin du shift`,
 };
+// « pendant ce temps sur Anna : 9 messages de fans, ses collègues en ont envoyé 14 »
+const pl = (n, w) => `${n} ${w}${n > 1 ? "s" : ""}`;
+const trafTxt = (a) => `pendant ce temps${a.where ? ` sur ${a.where}` : ""} : ${pl(a.fans, "message")} de fans, ` +
+  (a.alone ? "personne d'autre n'y répond" : `ses collègues en ont envoyé ${a.peers || 0}`);
 function text(a, now) {
   const kind = a.k === "msg" ? "msg" : a.why;
   if (!a.end) {
@@ -201,8 +239,7 @@ function text(a, now) {
     const head = moved
       ? `${a.why === "vocal" ? `🔇 <@${a.uid}> **n'est plus dans le vocal**` : `📴 <@${a.uid}> **est revenu dans le vocal sans partager son écran**`} · sans écran ${since}`
       : `${HEAD[kind](a.uid, a.fromClock || a.fromStart)} ${since}`;
-    return [`${head} (${dur(a.from, now)})`,
-      a.k === "msg" && a.fans ? `${a.fans} message${a.fans > 1 ? "s" : ""} de fans reçu${a.fans > 1 ? "s" : ""} depuis` : "", a.label].filter(Boolean).join(" · ");
+    return [`${head} (${dur(a.from, now)})`, a.k === "msg" && a.fans ? trafTxt(a) : "", a.label].filter(Boolean).join(" · ");
   }
   const what = a.k === "msg" ? `💤 sans message ${dur(a.from, a.end)}` : `${a.vocal ? "🔇" : "📴"} sans écran ${dur(a.from, a.end)}`;
   return [`${(END[a.reason] || END.out)(a)} à ${hm(a.end)}`, `${what} (${hm(a.from)} → ${hm(a.end)})`, a.label].filter(Boolean).join(" · ");
@@ -227,6 +264,7 @@ async function record(a) {
     cid: a.cid || null, uid: a.uid, name: ctx.nameOf(a.uid), k: a.k === "msg" ? "msg" : "ecran", why: a.k === "msg" ? null : a.vocal ? "vocal" : "ecran",
     from: a.from, to: a.end || null, min: a.end ? mins(a.from, a.end) : null, slot: a.slot || null, end: a.reason || null,
   };
+  if (a.k === "msg") row.v = a.v || MSG_V;
   await appSync.mergeDoc("afk", a.date, { date: a.date, list: { [a.id]: row } }, { date: a.date, list: {} })
     .catch((e) => console.error("AFK (app) :", e.message));
 }
@@ -250,8 +288,8 @@ async function close(w, part, reason, end) {
   const a = w[part].alert;
   if (!a) return;
   w[part].alert = null;
-  // ouverte après la fin de son shift (clock out oublié) : ce n'était pas une absence, elle disparaît
-  if (reason === "fin" && a.from >= end - 60e3) {
+  // ouverte après la fin de son shift (clock out oublié), ou alerte « messages » coupée : ce n'était pas une absence
+  if (reason === "drop" || (reason === "fin" && a.from >= end - 60e3)) {
     const ch = a.msgId ? await channel() : null;
     if (ch) await ch.messages.delete(a.msgId).catch((e) => console.error("Alerte AFK (suppression) :", e.message));
     if (appSync.enabled() && a.date) await appSync.mergeDoc("afk", a.date, { date: a.date, list: { [a.id]: null } }, { date: a.date, list: {} }).catch((e) => console.error("AFK (app) :", e.message));
@@ -269,6 +307,22 @@ async function refresh(a, now, patch = {}) {
   if (now - (a.editAt || 0) >= EDIT_EVERY || text(a, now).split(" (")[0] !== String(a.text).split(" (")[0]) await send(a, now);
 }
 
+// Alertes « messages » retirées de l'app (elles comptent dans la présence) sur les 4 derniers jours : toutes quand
+// l'alerte est coupée (all), sinon celles de l'ancienne règle (sans v : elles ne regardaient pas les collègues)
+async function dropMsgRows(now, all = true) {
+  const today = parisParts(now).date;
+  let n = 0;
+  for (let k = -3; k <= 0; k++) {
+    const d = addDays(today, k), doc = await appSync.getDoc("afk", d);
+    const ids = Object.entries(doc?.list || {}).filter(([, r]) => r && r.k === "msg" && (all || !(r.v >= MSG_V))).map(([id]) => id);
+    if (!ids.length) continue;
+    await appSync.mergeDoc("afk", d, { date: d, list: Object.fromEntries(ids.map((id) => [id, null])) }, { date: d, list: {} });
+    n += ids.length;
+  }
+  if (n) console.log(`AFK : ${n} alerte(s) « messages » retirée(s) de l'app (${all ? "alerte messages coupée" : "ancienne règle"}).`);
+  return n;
+}
+
 // ---------- Le regard toutes les 30 s ----------
 let busy = false, restored = false, stateAt = 0;
 async function tick(now = Date.now()) {
@@ -282,12 +336,25 @@ async function tick(now = Date.now()) {
       restored = true;
       for (const [uid, o] of Object.entries(data.afk || {})) {
         const s = sessions[uid];
-        const w = { clockIn: o.clockIn, scr: { ok: o.scr?.from ?? now, seen: true, alert: o.scr || null }, msg: { last: o.msg?.from ?? now, base: null, alert: o.msg || null } };
+        const w = { clockIn: o.clockIn, scr: { ok: o.scr?.from ?? now, seen: true, alert: o.scr || null }, msg: { last: o.msg?.from ?? now, alert: o.msg || null } };
         W.set(uid, w);
+        // alerte « messages » coupée, ou ouverte avec l'ancienne règle (sans regarder les collègues) : retirée
+        if (!MSG_ON || (o.msg && !(o.msg.v >= MSG_V))) {
+          await close(w, "msg", "drop", now);
+          w.msg.last = Math.max(o.clockIn || 0, startedAt, (s && ctx.shiftOf(uid)?.start) || 0);
+        }
         if (!s || s.clockIn !== o.clockIn) for (const p of ["scr", "msg"]) await close(w, p, "out", now);
       }
+      if (appSync.enabled() && (!MSG_ON || !(data.afkMsgV >= MSG_V))) {
+        try {
+          await dropMsgRows(now, !MSG_ON);
+          if (MSG_ON) { data.afkMsgV = MSG_V; ctx.saveData(); }
+        } catch (e) {
+          console.warn("AFK (app) :", e.message);
+        }
+      }
     }
-    if (now - wy.at >= WY_EVERY) await pollWysper(now).catch((e) => console.warn("AFK (Wysper) :", e.message));
+    if (MSG_ON && now - wy.at >= WY_EVERY) await pollWysper(now).catch((e) => console.warn("AFK (Wysper) :", e.message));
     if (appSync.enabled() && now - stateAt >= 5 * 60e3) {
       stateAt = now;
       const open = [...W].flatMap(([uid, w]) => ["scr", "msg"].filter((p) => w[p].alert).map((p) => [uid, p, w[p].alert.from]));
@@ -307,7 +374,7 @@ async function tick(now = Date.now()) {
     const marks = await marksNow(now);
     const guild = ctx.client?.guilds?.cache?.get(ctx.guildId) || null;
     const wyOk = wy.ok && now - wy.ok < WY_STALE;
-    const info = wyOk && appSync.enabled() ? await appInfo(now).catch((e) => (console.warn("AFK (app) :", e.message), null)) : null;
+    const info = MSG_ON && wyOk && appSync.enabled() ? await appInfo(now).catch((e) => (console.warn("AFK (app) :", e.message), null)) : null;
     let n = 0;
     for (const uid of uids) {
       const s = sessions[uid];
@@ -315,7 +382,7 @@ async function tick(now = Date.now()) {
       let w = W.get(uid);
       if (!w) {
         const t0 = Math.max(s.clockIn, startedAt, sh.start || 0);
-        w = { clockIn: s.clockIn, scr: { ok: t0, seen: false, alert: null }, msg: { last: t0, base: null, alert: null } };
+        w = { clockIn: s.clockIn, scr: { ok: t0, seen: false, alert: null }, msg: { last: t0, alert: null } };
         W.set(uid, w);
       }
       const c = appSync.enabled() ? await appSync.chatterOf(uid, ctx.namesOf(uid), false).catch(() => null) : null;
@@ -325,14 +392,14 @@ async function tick(now = Date.now()) {
       // hors des heures de son shift (avant le début, ou clock out oublié après la fin) : rien
       if (sh.start && (now < sh.start || now >= sh.end)) {
         for (const p of ["scr", "msg"]) await close(w, p, "fin", Math.min(now, sh.end));
-        w.scr.ok = now; w.msg.last = now; w.msg.base = null;
+        w.scr.ok = now; w.msg.last = now;
         continue;
       }
       const near = (t, ref) => ref && t - ref < 60e3 && t >= ref - 1000;
       // en coupure : rien n'est compté, l'absence repart de zéro à son retour
       if (mk.cut) {
         for (const p of ["scr", "msg"]) await close(w, p, "cut", Math.min(now, mk.cut));
-        w.scr.ok = now; w.msg.last = now; w.msg.base = null;
+        w.scr.ok = now; w.msg.last = now;
         continue;
       }
       // 📴 écran
@@ -361,15 +428,15 @@ async function tick(now = Date.now()) {
           if (last > w.msg.last) {
             w.msg.last = last;
             w.msg.seen = true;
-            w.msg.base = null;
             await close(w, "msg", "back", last);
           }
-          w.msg.base ||= {};
-          for (const acc of accs) if (!(acc in w.msg.base)) w.msg.base[acc] = wy.recvC.get(acc) || 0;
-          const fans = [...accs].reduce((x, acc) => x + (wy.recvC.get(acc) || 0) - w.msg.base[acc], 0);
-          if (w.msg.alert) await refresh(w.msg.alert, now, { fans: Math.max(w.msg.alert.fans || 0, fans) });
-          else if (now - w.msg.last >= MS && fans > 0 && marks) {
-            await open(w, "msg", { ...base, k: "msg", fans, from: w.msg.last, fromClock: !w.msg.seen && near(w.msg.last, s.clockIn), fromStart: !w.msg.seen && !near(w.msg.last, s.clockIn) && near(w.msg.last, sh.start) }, now);
+          // du trafic pour lui pendant son silence : des fans écrivent, et ses collègues sur ces comptes répondent
+          const tr = traffic(mems, accs, w.msg.last, now);
+          const where = [...new Set([...accs].map((acc) => wy.accName.get(acc)).filter(Boolean))].join(" / ");
+          const a = w.msg.alert;
+          if (a) await refresh(a, now, { fans: Math.max(a.fans || 0, tr.fans), peers: Math.max(a.peers || 0, tr.sent), alone: a.alone && !tr.team, where: where || a.where });
+          else if (now - w.msg.last >= MSG_MS && tr.ok && marks) {
+            await open(w, "msg", { ...base, k: "msg", v: MSG_V, fans: tr.fans, peers: tr.sent, alone: !tr.team, where, from: w.msg.last, fromClock: !w.msg.seen && near(w.msg.last, s.clockIn), fromStart: !w.msg.seen && !near(w.msg.last, s.clockIn) && near(w.msg.last, sh.start) }, now);
             n++;
           }
         }
@@ -400,13 +467,13 @@ function start() {
   const go = () => tick().catch((e) => console.error("AFK :", e.message));
   setTimeout(go, 45000);
   setInterval(go, EVERY);
-  console.log(`AFK : écran partagé et messages Wysper surveillés (alerte après ${MIN} min) dans le salon ${CHANNEL_ID}.`);
+  console.log(`AFK : écran partagé${MSG_ON ? ` et messages Wysper (${MSG_MS / 60e3} min)` : ""} surveillés (alerte après ${MIN} min) dans le salon ${CHANNEL_ID}.`);
 }
 
 module.exports = {
-  ctx, start, tick, onVoice, pollWysper, CHANNEL_ID, MIN,
+  ctx, start, tick, onVoice, pollWysper, dropMsgRows, traffic, CHANNEL_ID, MIN, MSG_ON, FAN_MIN, PEER_MIN,
   _state: { W, wy }, _reset: (t = Date.now()) => {
     startedAt = t; W.clear(); planC.clear(); appC = { at: 0, v: null }; chan = null; chanTry = 0; warned = false; restored = false; busy = false; stateAt = 0; wy.log.length = 0;
-    Object.assign(wy, { at: 0, ok: 0 }); wy.seeded.clear(); for (const k of ["sent", "recv", "sentAt", "recvC", "accOf", "names"]) wy[k].clear();
+    Object.assign(wy, { at: 0, ok: 0 }); wy.seeded.clear(); for (const k of ["sent", "recv", "sentAt", "accOf", "names", "accName"]) wy[k].clear(); wy.evS.length = 0; wy.evR.length = 0;
   },
 };
