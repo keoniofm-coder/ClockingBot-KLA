@@ -12,6 +12,7 @@ const planning = require("./planning");
 const planEdit = require("./planedit");
 const dayoff = require("./dayoff");
 const voice = require("./voice");
+const afk = require("./afk");
 const gestion = require("./gestion");
 const chatters = require("./chatters");
 const penalties = require("./penalties");
@@ -75,6 +76,7 @@ const DEFAULT_DATA = {
   dayoffBoard: null, // { channelId, messageId, hash } : tableau du salon day off
   gestionPanel: null, // { channelId, messageId, hash } : panneau des admins du salon gestion
   appLinks: {}, // ancien lien /lien_app, recopié dans la fiche du chatteur de l'app au démarrage
+  afk: {}, // userId -> { clockIn, scr, msg } : alertes AFK encore ouvertes (salon Activité Chatteurs)
 };
 
 let data = JSON.parse(JSON.stringify(DEFAULT_DATA));
@@ -976,6 +978,8 @@ client.once(Events.ClientReady, async () => {
   wysper.start({ client });
   // chiffres du tableau de bord Wysper (onglet Telegram de l'app), toutes les 15 minutes
   require("./wystats").start();
+  // écran partagé et messages Wysper des chatteurs en shift : alertes AFK dans le salon Activité Chatteurs
+  afk.start();
 });
 
 // Clock in en cours oubliés (bot redémarré sans sa mémoire) : retrouvés d'après le pointage de l'app (arrivée
@@ -1492,7 +1496,10 @@ async function handleInteraction(i) {
   }
 }
 client.on(Events.InteractionCreate, handleInteraction);
-client.on(Events.VoiceStateUpdate, (o, n) => voice.onVoice(o, n).catch((e) => console.error("Vocal :", e.message)));
+client.on(Events.VoiceStateUpdate, (o, n) => {
+  afk.onVoice(o, n);
+  voice.onVoice(o, n).catch((e) => console.error("Vocal :", e.message));
+});
 
 // ================== MODULES (planning modifiable, day off, vocaux) ==================
 Object.assign(planEdit.ctx, {
@@ -1612,6 +1619,27 @@ Object.assign(voice.ctx, {
   retour: async (i, uid) => {
     const m = await client.users.fetch(uid);
     return retourCoupure(i, { uid, names: namesOfUser(m) });
+  },
+});
+
+// Alertes AFK : écran partagé et messages Wysper pendant le shift (salon Activité Chatteurs)
+Object.assign(afk.ctx, {
+  client,
+  guildId: GUILD_ID,
+  getData: () => data,
+  saveData,
+  fmtTime,
+  nameOf,
+  namesOf: (uid) => [data.membres[uid]?.name].filter(Boolean),
+  note: (payload) => boxNote(payload),
+  // « 🌆 SOIR · Anna 🍑 » : le shift sur lequel il est vraiment (double shift compris) et ses modèles
+  shiftOf: (uid) => {
+    const s = data.sessions[uid];
+    if (!s) return null;
+    const k = liveShift(s);
+    const slot = appSync.SLOT_OF[k];
+    if (!slot) return null;
+    return { slot, date: appSync.shiftDay(slot, Date.now()).date, label: [`${SHIFTS[k]?.emoji || ""} ${k}`.trim(), s.modeles?.length ? modelesTxt(s.modeles) : ""].filter(Boolean).join(" · ") };
   },
 });
 
