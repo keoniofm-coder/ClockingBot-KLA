@@ -307,19 +307,21 @@ async function refresh(a, now, patch = {}) {
   if (now - (a.editAt || 0) >= EDIT_EVERY || text(a, now).split(" (")[0] !== String(a.text).split(" (")[0]) await send(a, now);
 }
 
-// Alertes « messages » retirées de l'app (elles comptent dans la présence) sur les 4 derniers jours : toutes quand
-// l'alerte est coupée (all), sinon celles de l'ancienne règle (sans v : elles ne regardaient pas les collègues)
+// Alertes retirées de l'app (elles comptent dans la présence) sur les 4 derniers jours : les alertes « messages », toutes
+// quand elles sont coupées (all), sinon celles de l'ancienne règle (sans v : elles ne regardaient pas les collègues) ;
+// et celles notées après la fin du shift (clock out oublié, avant la correction des heures du shift)
+const afterShift = (r, d) => r.slot && appSync.START_OF[r.slot] != null && r.from >= appSync.parisMs(d, appSync.START_OF[r.slot]) + 6 * 3600e3;
 async function dropMsgRows(now, all = true) {
   const today = parisParts(now).date;
   let n = 0;
   for (let k = -3; k <= 0; k++) {
     const d = addDays(today, k), doc = await appSync.getDoc("afk", d);
-    const ids = Object.entries(doc?.list || {}).filter(([, r]) => r && r.k === "msg" && (all || !(r.v >= MSG_V))).map(([id]) => id);
+    const ids = Object.entries(doc?.list || {}).filter(([, r]) => r && ((r.k === "msg" && (all || !(r.v >= MSG_V))) || afterShift(r, d))).map(([id]) => id);
     if (!ids.length) continue;
     await appSync.mergeDoc("afk", d, { date: d, list: Object.fromEntries(ids.map((id) => [id, null])) }, { date: d, list: {} });
     n += ids.length;
   }
-  if (n) console.log(`AFK : ${n} alerte(s) « messages » retirée(s) de l'app (${all ? "alerte messages coupée" : "ancienne règle"}).`);
+  if (n) console.log(`AFK : ${n} alerte(s) retirée(s) de l'app (${all ? "alerte messages coupée" : "ancienne règle"} ou après la fin du shift).`);
   return n;
 }
 
