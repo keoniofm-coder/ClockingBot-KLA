@@ -1,8 +1,8 @@
 // ================== AFK : ÉCRAN PARTAGÉ ET MESSAGES WYSPER ==================
 // Pendant leur shift (clock in), les chatteurs restent dans un vocal avec leur écran partagé (EN DIRECT).
 // Le bot regarde toutes les 30 secondes :
-//  - 📴 Écran : dans un vocal sans partager son écran, ou 🔇 pas dans un vocal, depuis AFK_MIN minutes (10)
-//  - 💤 Messages (AFK_MSG_MIN minutes, AFK_MIN par défaut) : aucun message envoyé sur Wysper alors qu'il y avait du
+//  - 📴 Écran : dans un vocal sans partager son écran, ou 🔇 pas dans un vocal, depuis AFK_ECRAN_MIN minutes (2)
+//  - 💤 Messages (AFK_MSG_MIN ou AFK_MIN minutes, 10 par défaut) : aucun message envoyé sur Wysper alors qu'il y avait du
 //    travail pour lui (GET /stats/hours relu chaque minute : messages envoyés par membre et par compte, reçus par compte).
 //    Wysper ne donne les messages reçus que par compte (la modèle), pas par box : une box calme ne doit pas passer pour AFK.
 //    Donc pendant son silence, sur ses comptes Telegram : au moins FAN_MIN (3) messages de fans, ET si d'autres membres
@@ -21,10 +21,11 @@ const wysper = require("./wysper");
 
 const { addDays, parisParts } = appSync;
 const OFF = /^(off|0|non|false)$/i.test((process.env.AFK || "").trim());
-const MIN = Math.max(1, Number(process.env.AFK_MIN ?? 10) || 10);
+const envMin = (...ks) => { for (const k of ks) { const v = Number(process.env[k]); if (v > 0) return v; } return null; };
+const MIN = envMin("AFK_ECRAN_MIN") ?? 2; // écran coupé ou hors du vocal
 const MS = MIN * 60e3;
 const MSG_ON = !/^(off|0|non|false)$/i.test((process.env.AFK_MSG || "").trim());
-const MSG_MS = Math.max(1, Number(process.env.AFK_MSG_MIN ?? MIN) || MIN) * 60e3;
+const MSG_MS = (envMin("AFK_MSG_MIN", "AFK_MIN") ?? 10) * 60e3; // aucun message
 const FAN_MIN = 3; // messages de fans sur ses comptes pendant son silence
 const PEER_MIN = 3; // messages envoyés par un collègue pendant son silence pour dire qu'il est occupé
 const TEAM_WIN = 30 * 60e3; // collègues = autres membres qui ont écrit sur ses comptes ces 30 dernières minutes
@@ -469,7 +470,7 @@ function start() {
   const go = () => tick().catch((e) => console.error("AFK :", e.message));
   setTimeout(go, 45000);
   setInterval(go, EVERY);
-  console.log(`AFK : écran partagé${MSG_ON ? ` et messages Wysper (${MSG_MS / 60e3} min)` : ""} surveillés (alerte après ${MIN} min) dans le salon ${CHANNEL_ID}.`);
+  console.log(`AFK : écran partagé${MSG_ON ? ` et messages Wysper (${MSG_MS / 60e3} min)` : ""} surveillés (écran : alerte après ${MIN} min) dans le salon ${CHANNEL_ID}.`);
 }
 
 module.exports = {
