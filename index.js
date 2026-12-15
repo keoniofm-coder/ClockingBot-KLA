@@ -1632,14 +1632,17 @@ Object.assign(afk.ctx, {
   nameOf,
   namesOf: (uid) => [data.membres[uid]?.name].filter(Boolean),
   note: (payload) => boxNote(payload),
-  // « 🌆 SOIR · Anna 🍑 » : le shift sur lequel il est vraiment (double shift compris) et ses modèles
+  // « 🌆 SOIR · Anna 🍑 » : le shift sur lequel il est vraiment (double shift compris), ses modèles et ses heures
   shiftOf: (uid) => {
     const s = data.sessions[uid];
     if (!s) return null;
     const k = liveShift(s);
     const slot = appSync.SLOT_OF[k];
     if (!slot) return null;
-    return { slot, date: appSync.shiftDay(slot, Date.now()).date, label: [`${SHIFTS[k]?.emoji || ""} ${k}`.trim(), s.modeles?.length ? modelesTxt(s.modeles) : ""].filter(Boolean).join(" · ") };
+    // jour du shift : celui du clock in pour son shift, sinon le plus proche (double shift)
+    const date = k === s.shift && s.app?.date ? s.app.date : appSync.shiftDay(slot, Date.now()).date;
+    const start = appSync.parisMs(date, appSync.START_OF[slot]);
+    return { slot, date, start, end: start + 6 * 3600e3, label: [`${SHIFTS[k]?.emoji || ""} ${k}`.trim(), s.modeles?.length ? modelesTxt(s.modeles) : ""].filter(Boolean).join(" · ") };
   },
 });
 
