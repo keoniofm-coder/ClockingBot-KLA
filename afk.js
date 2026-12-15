@@ -1,7 +1,7 @@
 // ================== AFK : ÉCRAN PARTAGÉ ET MESSAGES WYSPER ==================
 // Pendant leur shift (clock in), les chatteurs restent dans un vocal avec leur écran partagé (EN DIRECT).
 // Le bot regarde toutes les 30 secondes :
-//  - 📴 Écran : dans un vocal sans partager son écran, ou 🔇 pas dans un vocal, depuis AFK_MIN minutes (5)
+//  - 📴 Écran : dans un vocal sans partager son écran, ou 🔇 pas dans un vocal, depuis AFK_MIN minutes (10)
 //  - 💤 Messages (AFK_MSG_MIN minutes, AFK_MIN par défaut) : aucun message envoyé sur Wysper alors qu'il y avait du
 //    travail pour lui (GET /stats/hours relu chaque minute : messages envoyés par membre et par compte, reçus par compte).
 //    Wysper ne donne les messages reçus que par compte (la modèle), pas par box : une box calme ne doit pas passer pour AFK.
@@ -21,7 +21,7 @@ const wysper = require("./wysper");
 
 const { addDays, parisParts } = appSync;
 const OFF = /^(off|0|non|false)$/i.test((process.env.AFK || "").trim());
-const MIN = Math.max(1, Number(process.env.AFK_MIN ?? 5) || 5);
+const MIN = Math.max(1, Number(process.env.AFK_MIN ?? 10) || 10);
 const MS = MIN * 60e3;
 const MSG_ON = !/^(off|0|non|false)$/i.test((process.env.AFK_MSG || "").trim());
 const MSG_MS = Math.max(1, Number(process.env.AFK_MSG_MIN ?? MIN) || MIN) * 60e3;
@@ -473,7 +473,7 @@ function start() {
 }
 
 module.exports = {
-  ctx, start, tick, onVoice, pollWysper, dropMsgRows, traffic, CHANNEL_ID, MIN, MSG_ON, FAN_MIN, PEER_MIN,
+  ctx, start, tick, onVoice, pollWysper, dropMsgRows, traffic, CHANNEL_ID, MIN, MSG_MIN: MSG_MS / 60e3, MSG_ON, FAN_MIN, PEER_MIN,
   _state: { W, wy }, _reset: (t = Date.now()) => {
     startedAt = t; W.clear(); planC.clear(); appC = { at: 0, v: null }; chan = null; chanTry = 0; warned = false; restored = false; busy = false; stateAt = 0; wy.log.length = 0;
     Object.assign(wy, { at: 0, ok: 0 }); wy.seeded.clear(); for (const k of ["sent", "recv", "sentAt", "accOf", "names", "accName"]) wy[k].clear(); wy.evS.length = 0; wy.evR.length = 0;
