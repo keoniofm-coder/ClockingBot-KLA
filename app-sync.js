@@ -514,7 +514,8 @@ async function applyTemplate(cid, shift, from, tpl) {
   return spreadTemplate(after, before, from);
 }
 // Lignes changées du planning habituel reportées sur les jours déjà faits : les shifts pas encore commencés
-// d'aujourd'hui et les jours suivants (comme l'app). Une box donnée est retirée aux autres de ce shift.
+// d'aujourd'hui et les jours suivants (comme l'app), sauf pour les chatteurs organisés ce jour-là dans l'app
+// (plan/<jour>.org.c). Une box donnée est retirée aux autres de ce shift.
 async function spreadTemplate(after, before, from) {
   const now = Date.now();
   const [rows, offs] = await Promise.all([rest("GET", `select=id,data&coll=eq.plan&id=gte.${enc(from)}`), offsBetween(from, "9999-12-31")]);
@@ -526,9 +527,12 @@ async function spreadTemplate(after, before, from) {
     const patch = {};
     const used = new Set();
     const started = (slot) => now >= parisMs(date, START_OF[slot] ?? 0);
+    // chatteurs déjà organisés pour ce jour-là depuis l'app (« Organiser demain ») : on ne touche pas à leur journée
+    const org = r.data?.org?.c || {};
     for (const [sid, a] of Object.entries(after)) {
       const b = before[sid];
       const cid = (a || b).chatterId;
+      if (org[cid]) continue;
       if (offs.some((o) => o.chatterId === cid && o.date === date)) continue;
       if ((b && started(b.slot)) || (a && started(a.slot))) continue;
       const find = (sl) => day.find((s) => !used.has(s.sid) && s.chatterId === cid && s.slot === sl && !(s.sid !== sid && s.sid in after));
