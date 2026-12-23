@@ -425,9 +425,9 @@ async function boxView(name, date) {
         else if (pt === freeIn && !all.get(String(k))?.length) add({ text: `### Box : ${planning.boxesE([String(k)])} 🔓 Box libre` });
       }
       if (held.has("vip")) box("vip", planning.VIP);
-      // sans box : celui qui en a une ailleurs sur ce shift reste en petit (son bouton est sur sa ligne de box), les autres ont la leur
+      // sans box (« Box : 🔴 ») : celui qui en a une ailleurs sur ce shift reste en petit (son bouton est sur sa ligne de box), les autres ont la leur
       const none = pt.people.filter((x) => !x.boxes.length);
-      for (const x of none.filter((x) => !withBox.has(x.id))) add(line("### Sans box :", x));
+      for (const x of none.filter((x) => !withBox.has(x.id))) add(line("### Box : 🔴", x));
       const here = none.filter((x) => withBox.has(x.id));
       if (here.length) add({ text: `-# Sans box ici : ${here.map((x) => who(x)).join(", ")}` });
     }
