@@ -98,6 +98,22 @@ function platTag(g, p) {
   const more = g.main && l.includes(g.main);
   return ` ${more ? "+ " : ""}${l.filter((x) => !more || x !== g.main).map((x) => `${platDot(x)} ${x}`).join(" + ")}`;
 }
+// Le tableau du salon box : une partie par plateforme dans chaque modèle (« ANNA 🍑 · 🔵 Telegram (Wysper) »,
+// puis « ANNA 🍑 · 🟣 Twizz »), chacun dans celle de ses plateformes ; la plus remplie d'abord
+const CRM = [[/telegram|^tg$/i, "Wysper"]];
+const platTitle = (l) => l.map((x) => `${platDot(x)} ${x}${l.length === 1 && CRM.find(([re]) => re.test(x)) ? ` (${CRM.find(([re]) => re.test(x))[1]})` : ""}`).join(" + ");
+function platParts(g) {
+  const by = new Map();
+  for (const p of g.people) {
+    const k = [...p.plats].sort((a, b) => a.localeCompare(b, "fr")).join(" + ");
+    by.set(k, [...(by.get(k) || []), p]);
+  }
+  return [...by.entries()]
+    .map(([key, people]) => ({ key, plats: key ? key.split(" + ") : [], people }))
+    .sort((a, b) => b.people.length - a.people.length || (a.key === g.main ? -1 : b.key === g.main ? 1 : 0) || a.key.localeCompare(b.key, "fr"));
+}
+// « **ANNA 🍑** · 🔵 Telegram (Wysper) »
+const partHead = (g, part) => `**${g.name.toLocaleUpperCase("fr")}**${part.plats.length ? ` · ${platTitle(part.plats)}` : ""}`;
 const whoOf = (c) => (c.discordId ? `<@${c.discordId}>` : `**${c.name}**`);
 const tagOf = (p) => (p.off ? " 🏖️" : p.cut ? " ⚡" : "");
 
@@ -211,6 +227,6 @@ function chunkEmbeds(embeds) {
 }
 
 module.exports = {
-  SLOTS, planningEmbeds, slotLines, rosterLines, slotGroups, chunkEmbeds, dayLabel, boxList, boxesS, boxesT, boxesE, boxLabel, isNum, soloAll, boxIdx, VIP, boxTag, modelHead, modelMark, platTag, platNote,
+  SLOTS, planningEmbeds, slotLines, rosterLines, slotGroups, chunkEmbeds, dayLabel, boxList, boxesS, boxesT, boxesE, boxLabel, isNum, soloAll, boxIdx, VIP, boxTag, modelHead, modelMark, platTag, platNote, platParts, partHead,
   setBoxEmojis, BOX_ORDER, cap, withEmoji,
 };
