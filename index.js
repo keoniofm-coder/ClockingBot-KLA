@@ -422,7 +422,7 @@ async function boxView(name, date) {
       if (held.has("all")) box("all", planning.boxesE(["all"]));
       for (let k = 1; k <= n; k++) {
         if (held.get(String(k))?.length) box(String(k), planning.boxesE([String(k)]));
-        else if (pt === freeIn && !all.get(String(k))?.length) add({ text: `### Box : ${planning.boxesE([String(k)])} ⬜ libre` });
+        else if (pt === freeIn && !all.get(String(k))?.length) add({ text: `### Box : ${planning.boxesE([String(k)])} 🔓 Box libre` });
       }
       if (held.has("vip")) box("vip", planning.VIP);
       // sans box : celui qui en a une ailleurs sur ce shift reste en petit (son bouton est sur sa ligne de box), les autres ont la leur
