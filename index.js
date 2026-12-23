@@ -372,13 +372,13 @@ async function boxView(name, date) {
   const b = await shiftBoard(name, date);
   const byId = Object.fromEntries(b.staff.map((p) => [p.id, p]));
   const { groups, count } = planning.slotGroups(b.day, slot);
-  // la plateforme est écrite en tête de sa partie : rien après le nom ; avant le nom, 🔊 dans le vocal / 🔇 pas dans le vocal
+  // la plateforme est écrite en tête de sa partie : rien après le nom ; avant le nom « ✅/🔊 » : 🔊 dans le vocal, 🔇 pas dans le vocal
   const who = (x, g) => {
     const p = byId[x.id] || { ...x.c, off: x.off };
     const k = b.stOf(p);
     const t = timesOf(p, k);
     const v = k === "off" ? "" : voiceOf(x.c.discordId);
-    return `${k === "off" ? "🏖️" : ST[k].e}${v ? ` ${v}` : ""} ${whoOf(x.c)}${g ? planning.platTag(g, x) : ""}${t ? ` ${t}` : ""}`;
+    return `${k === "off" ? "🏖️" : ST[k].e}${v ? `/${v}` : ""} ${whoOf(x.c)}${g ? planning.platTag(g, x) : ""}${t ? ` ${t}` : ""}`;
   };
   // une ligne « Box : 1️⃣ ✅ @Jean ✔️ 19h57 » et son bouton (pas pour un chatteur en day off)
   let seq = 0;
