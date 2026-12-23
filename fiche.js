@@ -3,8 +3,9 @@
 // remplie avec ce qu'il a ce jour-là : ses modèles, son ou ses shifts et son compte Discord (pas de box : elles se
 // donnent shift par shift, ✏️ Modif par shift). Tout est enregistré d'un coup dans le planning de ce jour-là seulement :
 // le planning de base ne se change que dans l'app (onglet Planning).
-// ➕ Ajouter un chatteur : la même fenêtre pour en créer un (Équipe dans l'app) et le mettre sur ce shift ce jour-là ;
-// elle s'ouvre aussi quand on cherche quelqu'un qui n'est pas encore dans l'app (son nom et son compte déjà remplis).
+// ➕ Ajouter un chatteur : la même fenêtre pour en créer un (Équipe dans l'app) ; il est mis au planning de base sur
+// ses shifts (la seule chose que Discord y change) et les jours déjà faits suivent. Elle s'ouvre aussi quand on
+// cherche quelqu'un qui n'est pas encore dans l'app (son nom et son compte déjà remplis).
 // Discord ne remplit pas une fenêtre déjà ouverte : le chatteur se choisit dans la barre, avant d'ouvrir sa fiche.
 // La 5e case : son wallet crypto (l'adresse où il est payé), aussi dans l'onglet Équipe de l'app.
 // Custom ids : cf_save~date~créneau~chatterId~n (sa fiche), cf_new~date~créneau~n (nouveau chatteur), n : ui.fresh()
@@ -85,7 +86,7 @@ async function openFor(i, { date, slot, uid, user, member }) {
   if (c) return openFiche(i, { date, slot, cid: c.id, uid });
   return openNew(i, { date, slot, uid, name: chatters.cleanName(names[0] || "") });
 }
-// ➕ Un nouveau chatteur : son nom, son compte, ses modèles et son ou ses shifts ce jour-là
+// ➕ Un nouveau chatteur : son nom, son compte, ses modèles et son ou ses shifts (planning de base)
 async function openNew(i, { date, slot, uid, name: name0 }) {
   const no = disabled(i);
   if (no) return reply(i, { content: no });
@@ -101,7 +102,7 @@ async function openNew(i, { date, slot, uid, name: name0 }) {
       label("Nom").setTextInputComponent(name),
       label("Compte Discord", "Pour qu'il puisse clock in").setUserSelectMenuComponent(userPick(uid)),
       label("Modèle(s)").setStringSelectMenuComponent(acctsPick(cat, [])),
-      label("Shift(s)", `Le ${dayLabel(date)} · le planning de base se fait dans l'app`.slice(0, 100)).setStringSelectMenuComponent(slotsPick([slot], 1)),
+      label("Shift(s)", "Deux = double shift · ajouté au planning de base").setStringSelectMenuComponent(slotsPick([slot], 1)),
       label("Wallet crypto", "L'adresse où il est payé (facultatif)").setTextInputComponent(walletInput(""))
     );
   return i.showModal(m);
@@ -209,7 +210,7 @@ async function saveNew(i, date) {
   if (linked) return done(i, `⚠️ Rien n'est créé : <@${u.id}> est déjà **${linked.name}** dans l'app. Cherche-le dans 🔎 Modifs chatteurs.`, 60000);
   if (u) chatters.ctx.remember?.(u, field(i, "getSelectedMembers", "uid")?.get?.(u.id));
   const orig = chatters.draftOf(null);
-  const r = await chatters.save({ cid: null, orig, d: { ...orig, name, uid: u?.id || "", slots, accts, days: ALL_DAYS, apply: false } });
+  const r = await chatters.save({ cid: null, orig, d: { ...orig, name, uid: u?.id || "", slots, accts, days: ALL_DAYS, apply: true } });
   if (r.exists && u && !r.exists.discordId) {
     // il était déjà dans l'app sans compte Discord : on relie juste ce compte
     await appSync.linkDiscord(u.id, r.exists.id);
@@ -219,14 +220,18 @@ async function saveNew(i, date) {
   if (r.exists) return done(i, `⚠️ Rien n'est créé : **${r.exists.name}** existe déjà dans l'app. Cherche-le dans 🔎 Modifs chatteurs${r.exists.discordId ? "" : " (👤 Pas sur Discord)"}.`, 60000);
   if (!r.ok) return done(i, r.note, 60000);
   if (wallet) await appSync.setWallet(r.id, wallet);
-  // sur ce(s) shift(s) ce jour-là seulement (pas dans le planning de base : il se fait dans l'app)
+  // mis au planning de base (chatters.save) ; ce jour-là aussi si son shift a déjà commencé (le planning déjà fait
+  // ne suit que les shifts pas encore commencés)
   if (/^\d{4}-\d\d-\d\d$/.test(date || "")) {
+    const day = (await planEdit.actions.load(date)).plan;
+    const has = new Set(day.filter((s) => s.chatterId === r.id).map((s) => s.slot));
     const patch = {};
-    for (const sl of slots) planEdit.addPatch(patch, appSync.newId(), { slot: sl, chatterId: r.id, accts });
-    await appSync.writePlan(date, patch, {}, { loud: slots.some((sl) => running(date, sl)) });
+    // un jour encore vide se remplira depuis le planning de base, avec lui
+    if (day.length) for (const sl of slots.filter((k) => !has.has(k))) planEdit.addPatch(patch, appSync.newId(), { slot: sl, chatterId: r.id, accts });
+    if (Object.keys(patch).length) await appSync.writePlan(date, patch, {}, { loud: slots.some((sl) => running(date, sl)) });
     ctx.refresh?.(date);
   }
-  return done(i, `➕ **${name}** créé dans l'app (Équipe) et mis au planning du ${dayLabel(date)} : ${where(slots)} · ${whatOf({ cat }, mids)}${u ? ` · relié à <@${u.id}>` : " · pas relié à Discord"}${wallet ? ` · 💳 wallet enregistré` : ""}.\n-# Pour l'avoir tous les jours : ajoute-le au planning de base dans l'app. Ses box se donnent shift par shift : ✏️ Modif par shift.`, 60000);
+  return done(i, `➕ **${name}** créé dans l'app (Équipe) et ajouté au planning de base : ${where(slots)} · ${whatOf({ cat }, mids)}${u ? ` · relié à <@${u.id}>` : " · pas relié à Discord"}${r.days ? ` · 📅 planning déjà fait mis à jour (${r.days} jour${r.days > 1 ? "s" : ""})` : ""}${wallet ? ` · 💳 wallet enregistré` : ""}.\n-# Ses box se donnent shift par shift : ✏️ Modif par shift.`, 60000);
 }
 
 async function handle(i) {

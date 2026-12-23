@@ -419,11 +419,12 @@ async function saveChatter({ id, name, uid, shift }) {
 }
 // Met le planning déjà fait d'aujourd'hui à la fin de la semaine prochaine sur son shift habituel (comme l'app),
 // en gardant ses box sur les shifts et les modèles qui ne changent pas. Renvoie les jours modifiés.
-// Avec le planning de base de l'app (config/planning) : rien. Il ne se change que dans l'app, onglet Planning
-// (Kéoni, 23 déc. 2026) ; depuis Discord on ne change que le jour (la fiche, ✏️ Modifier le shift).
-async function applyHabit(cid, shift, from) {
+// Avec le planning de base de l'app (config/planning) : il ne se change que dans l'app, onglet Planning (Kéoni,
+// 23 déc. 2026) ; depuis Discord on ne change que le jour (la fiche, ✏️ Modifier le shift). Seule exception : un
+// chatteur ajouté depuis Discord (add) y est mis sur ses shifts, et les jours déjà faits suivent.
+async function applyHabit(cid, shift, from, { add = false } = {}) {
   const tpl = await planTemplate();
-  if (tpl) return [];
+  if (tpl) return add && !Object.values(tpl).some((s) => s.chatterId === cid) ? applyTemplate(cid, shift, from, tpl) : [];
   const to = addDays(from, 13 - weekday(from));
   const [rows, offs] = await Promise.all([
     rest("GET", `select=id,data&coll=eq.plan&id=gte.${enc(from)}&id=lte.${enc(to)}`),
@@ -490,6 +491,76 @@ async function fillDays(dates) {
     done.push(date);
   }
   return done;
+}
+// Un chatteur ajouté depuis Discord : ses lignes dans le planning habituel, puis les jours déjà faits. Renvoie les
+// jours modifiés.
+async function applyTemplate(cid, shift, from, tpl) {
+  const slots = habSlots(shift);
+  const accts = shift?.accts || [];
+  const mids = midsOf(accts);
+  const cur = Object.entries(tpl).filter(([, s]) => s.chatterId === cid).map(([sid, s]) => ({ sid, ...s }));
+  const before = {};
+  const after = {};
+  for (const s of cur.filter((x) => !slots.includes(x.slot))) [before[s.sid], after[s.sid]] = [s, null];
+  for (const slot of slots) {
+    const old = cur.find((s) => s.slot === slot);
+    if (old && [...(old.accts || [])].sort().join() === [...accts].sort().join()) continue;
+    const boxes = Object.fromEntries(Object.entries(old?.boxes || {}).filter(([m, v]) => mids.includes(m) && boxesOf(v).length));
+    const sid = old ? old.sid : newId() + slot.slice(0, 1);
+    if (old) before[sid] = old;
+    after[sid] = { slot, chatterId: cid, accts, ...(Object.keys(boxes).length ? { boxes } : {}) };
+  }
+  if (!Object.keys(after).length) return [];
+  const patch = Object.fromEntries(Object.entries(after).map(([sid, a]) => [sid, a && fullEntry(a, before[sid])]));
+  await mergeDoc("config", "planning", { shifts: patch, at: Date.now(), by: "discord" }, { shifts: {} });
+  return spreadTemplate(after, before, from);
+}
+// Lignes changées du planning habituel reportées sur les jours déjà faits : les shifts pas encore commencés
+// d'aujourd'hui et les jours suivants (comme l'app), sauf pour les chatteurs organisés ce jour-là dans l'app
+// (plan/<jour>.org.c). Une box donnée est retirée aux autres de ce shift.
+async function spreadTemplate(after, before, from) {
+  const now = Date.now();
+  const [rows, offs] = await Promise.all([rest("GET", `select=id,data&coll=eq.plan&id=gte.${enc(from)}`), offsBetween(from, "9999-12-31")]);
+  const dates = [];
+  for (const r of rows.sort((a, b) => (a.id < b.id ? -1 : 1))) {
+    const date = r.id;
+    const day = planEntries(r.data);
+    if (!day.length) continue;
+    const patch = {};
+    const used = new Set();
+    const started = (slot) => now >= parisMs(date, START_OF[slot] ?? 0);
+    // chatteurs déjà organisés pour ce jour-là depuis l'app (« Organiser demain ») : on ne touche pas à leur journée
+    const org = r.data?.org?.c || {};
+    for (const [sid, a] of Object.entries(after)) {
+      const b = before[sid];
+      const cid = (a || b).chatterId;
+      if (org[cid]) continue;
+      if (offs.some((o) => o.chatterId === cid && o.date === date)) continue;
+      if ((b && started(b.slot)) || (a && started(a.slot))) continue;
+      const find = (sl) => day.find((s) => !used.has(s.sid) && s.chatterId === cid && s.slot === sl && !(s.sid !== sid && s.sid in after));
+      const cur = day.find((s) => s.sid === sid) || (b && find(b.slot)) || (a && find(a.slot));
+      if (cur) used.add(cur.sid);
+      if (!a) {
+        if (cur) patch[cur.sid] = null;
+        continue;
+      }
+      patch[cur ? cur.sid : sid] = fullEntry(a, cur);
+      for (const [m, v] of Object.entries(a.boxes || {})) {
+        const nums = boxesOf(v).filter((k) => /^\d+$/.test(k));
+        if (!nums.length) continue;
+        for (const x of day.filter((s) => s.slot === a.slot && s.chatterId !== cid && patch[s.sid] !== null)) {
+          const p = patch[x.sid];
+          const had = boxesOf(p?.boxes && m in p.boxes ? p.boxes[m] : x.boxes?.[m]);
+          const left = had.filter((k) => !nums.includes(k));
+          if (left.length < had.length) patch[x.sid] = { ...(p || {}), boxes: { ...(p?.boxes || {}), [m]: left.length ? left : null } };
+        }
+      }
+    }
+    if (!Object.keys(patch).length) continue;
+    await writePlan(date, patch);
+    dates.push(date);
+  }
+  return dates;
 }
 // Nombre de chatteurs au planning de chaque jour d'une période : { date: n }
 async function planCounts(from, to) {
