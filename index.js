@@ -304,16 +304,14 @@ function ficheEmbed(uid, v) {
 const hashOf = (payloads) =>
   crypto.createHash("md5").update(JSON.stringify(payloads.map((p) => ({ ...p, components: (p.components || []).map((c) => c.toJSON()) })))).digest("hex");
 const whoOf = (c) => (c.discordId ? `<@${c.discordId}>` : `**${c.name}**`);
-// Les heures à droite du nom, sur le message du salon box :
-// « ✔️ 19h57 | ⚡ Depuis 22h00 » puis « ⚡ 🔄 22h00 ➡️ 23h54 », « ❌ 23h30 » (clock out)
+// Les heures à droite du nom, sur le message du salon box : « ⚡ depuis 22h00 » puis « ⚡ 22h00→23h54 », « ❌ 23h30 » (clock out)
 const hh = (t) => fmtTime(t).replace(":", "h");
 function timesOf(p, k) {
   if (k === "off" || k === "todo") return "";
   const m = p.mark || {};
-  const inT = m.in || (p.discordId && data.sessions[p.discordId]?.clockIn);
-  // court, pour tenir sur la ligne à côté du bouton (Discord fixe la largeur du message)
+  // court, pour tenir sur la ligne à côté du bouton (Discord fixe la largeur du message) ; plus l'heure du clock in
+  // (Kéoni, 23 déc.) : le 🔊 / 🔇 du vocal dit s'il est là
   return [
-    inT ? `✓ ${hh(inT)}` : "",
     m.bkAt && !m.bkEnd ? (m.bkUntil ? `🔋 ${hh(m.bkAt)}→~${hh(m.bkUntil)}` : `🔋 depuis ${hh(m.bkAt)}`) : "",
     m.bkAt && m.bkEnd ? `🔋 ${hh(m.bkAt)}→${hh(m.bkEnd)}` : "",
     m.cutAt && !m.cutEnd ? `⚡ depuis ${hh(m.cutAt)}` : "",
@@ -343,6 +341,14 @@ async function dropClockingPanels() {
 // À droite de chaque chatteur : ⚡ (coupure notée tout de suite), qui devient 🔄 (retour de coupure) tant qu'elle dure.
 // Pour un admin, ou pour le chatteur lui-même. Sous le message : ⚡ J'ai une coupure / 🔋 Backup / 🔄 Retour de coupure (chatteurs).
 const openCut = (m) => m?.status === "coupure" && !!m.cutAt && !m.cutEnd;
+// 🔊 dans un des vocaux suivis (Live Zoé, Live Anna et Axelle, Live formation), 🔇 sinon ; rien sans compte Discord
+// ou si le serveur n'est pas encore chargé
+function voiceOf(discordId) {
+  const g = discordId && client.guilds.cache.get(GUILD_ID);
+  if (!g) return "";
+  const ch = g.voiceStates.cache.get(String(discordId))?.channelId;
+  return ch && (!voice.VOICE_IDS.size || voice.VOICE_IDS.has(ch)) ? "🔊" : "🔇";
+}
 const cutRow = () =>
   row(
     button("cb_me_cut", "J'ai une coupure", "⚡", ButtonStyle.Secondary),
@@ -366,12 +372,13 @@ async function boxView(name, date) {
   const b = await shiftBoard(name, date);
   const byId = Object.fromEntries(b.staff.map((p) => [p.id, p]));
   const { groups, count } = planning.slotGroups(b.day, slot);
-  // la plateforme est écrite en tête de sa partie : rien après le nom
+  // la plateforme est écrite en tête de sa partie : rien après le nom ; avant le nom, 🔊 dans le vocal / 🔇 pas dans le vocal
   const who = (x, g) => {
     const p = byId[x.id] || { ...x.c, off: x.off };
     const k = b.stOf(p);
     const t = timesOf(p, k);
-    return `${k === "off" ? "🏖️" : ST[k].e} ${whoOf(x.c)}${g ? planning.platTag(g, x) : ""}${t ? ` ${t}` : ""}`;
+    const v = k === "off" ? "" : voiceOf(x.c.discordId);
+    return `${k === "off" ? "🏖️" : ST[k].e}${v ? ` ${v}` : ""} ${whoOf(x.c)}${g ? planning.platTag(g, x) : ""}${t ? ` ${t}` : ""}`;
   };
   // une ligne « Box : 1️⃣ ✅ @Jean ✔️ 19h57 » et son bouton (pas pour un chatteur en day off)
   let seq = 0;
@@ -1508,9 +1515,15 @@ async function handleInteraction(i) {
   }
 }
 client.on(Events.InteractionCreate, handleInteraction);
+let voiceBoxT = null;
 client.on(Events.VoiceStateUpdate, (o, n) => {
   afk.onVoice(o, n);
   voice.onVoice(o, n).catch((e) => console.error("Vocal :", e.message));
+  // 🔊 / 🔇 du salon box : mis à jour dès qu'un chatteur arrive dans un vocal ou en part
+  if ((o?.channelId || null) !== (n?.channelId || null) && data.boxMsg?.key) {
+    clearTimeout(voiceBoxT);
+    voiceBoxT = setTimeout(() => boxLock(() => refreshBox(data.boxMsg?.key?.slice(0, 10))).catch((e) => console.error("Salon box (vocal) :", e.message)), 2000);
+  }
 });
 
 // ================== MODULES (planning modifiable, day off, vocaux) ==================
