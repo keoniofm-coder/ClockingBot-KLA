@@ -950,10 +950,13 @@ client.once(Events.ClientReady, async () => {
   setInterval(watch, 10000);
   // changements faits dans l'app -> planning, messages de shift et tableau des day off sur Discord
   setInterval(refreshLive, 60000);
-  // récap des pénalités de la quinzaine : le 16 et le 1er à 02h02 (rattrapé au démarrage s'il a été manqué)
-  const recap = () => penalties.autoRecap().then((k) => k && console.log(`Récap des pénalités ${k} envoyé`)).catch((e) => console.error("Récap pénalités :", e.message));
-  cron.schedule("2 2 * * *", recap, { timezone: TZ });
-  setTimeout(recap, 20000);
+  // récap des pénalités de la quinzaine le 16 et le 1er à 02h02 : coupé (Kéoni, 23 déc. 2026). Il reste à la main
+  // dans Pénalités › Récap de la quinzaine › Envoyer le récap. PEN_RECAP=on le remet (rattrapé au démarrage).
+  if (/^(on|1|true|oui)$/i.test((process.env.PEN_RECAP || "").trim())) {
+    const recap = () => penalties.autoRecap().then((k) => k && console.log(`Récap des pénalités ${k} envoyé`)).catch((e) => console.error("Récap pénalités :", e.message));
+    cron.schedule("2 2 * * *", recap, { timezone: TZ });
+    setTimeout(recap, 20000);
+  }
   // primes : le 1er à 10h, celles du barème sont calculées et ajoutées, puis le récap part dans le salon primes
   // (rattrapé au démarrage) ; le barème reste en bas du salon ; les chiffres du mois en cours vont dans l'app toutes les 30 min
   const primeRecap = () => primes.autoRecap().then((k) => k && console.log(`Récap des primes ${k} envoyé`)).catch((e) => console.error("Récap primes :", e.message));
