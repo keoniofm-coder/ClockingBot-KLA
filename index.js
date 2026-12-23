@@ -304,16 +304,14 @@ function ficheEmbed(uid, v) {
 const hashOf = (payloads) =>
   crypto.createHash("md5").update(JSON.stringify(payloads.map((p) => ({ ...p, components: (p.components || []).map((c) => c.toJSON()) })))).digest("hex");
 const whoOf = (c) => (c.discordId ? `<@${c.discordId}>` : `**${c.name}**`);
-// Les heures à droite du nom, sur le message du salon box :
-// « ✔️ 19h57 | ⚡ Depuis 22h00 » puis « ⚡ 🔄 22h00 ➡️ 23h54 », « ❌ 23h30 » (clock out)
+// Les heures à droite du nom, sur le message du salon box : « ⚡ depuis 22h00 » puis « ⚡ 22h00→23h54 », « ❌ 23h30 » (clock out)
 const hh = (t) => fmtTime(t).replace(":", "h");
 function timesOf(p, k) {
   if (k === "off" || k === "todo") return "";
   const m = p.mark || {};
-  const inT = m.in || (p.discordId && data.sessions[p.discordId]?.clockIn);
-  // court, pour tenir sur la ligne à côté du bouton (Discord fixe la largeur du message)
+  // court, pour tenir sur la ligne à côté du bouton (Discord fixe la largeur du message) ; plus l'heure du clock in
+  // (Kéoni, 23 déc.) : le 🔊 / 🔇 du vocal dit s'il est là
   return [
-    inT ? `✓ ${hh(inT)}` : "",
     m.bkAt && !m.bkEnd ? (m.bkUntil ? `🔋 ${hh(m.bkAt)}→~${hh(m.bkUntil)}` : `🔋 depuis ${hh(m.bkAt)}`) : "",
     m.bkAt && m.bkEnd ? `🔋 ${hh(m.bkAt)}→${hh(m.bkEnd)}` : "",
     m.cutAt && !m.cutEnd ? `⚡ depuis ${hh(m.cutAt)}` : "",
@@ -343,6 +341,14 @@ async function dropClockingPanels() {
 // À droite de chaque chatteur : ⚡ (coupure notée tout de suite), qui devient 🔄 (retour de coupure) tant qu'elle dure.
 // Pour un admin, ou pour le chatteur lui-même. Sous le message : ⚡ J'ai une coupure / 🔋 Backup / 🔄 Retour de coupure (chatteurs).
 const openCut = (m) => m?.status === "coupure" && !!m.cutAt && !m.cutEnd;
+// 🔊 dans un des vocaux suivis (Live Zoé, Live Anna et Axelle, Live formation), 🔇 sinon ; rien sans compte Discord
+// ou si le serveur n'est pas encore chargé
+function voiceOf(discordId) {
+  const g = discordId && client.guilds.cache.get(GUILD_ID);
+  if (!g) return "";
+  const ch = g.voiceStates.cache.get(String(discordId))?.channelId;
+  return ch && (!voice.VOICE_IDS.size || voice.VOICE_IDS.has(ch)) ? "🔊" : "🔇";
+}
 const cutRow = () =>
   row(
     button("cb_me_cut", "J'ai une coupure", "⚡", ButtonStyle.Secondary),
@@ -366,12 +372,13 @@ async function boxView(name, date) {
   const b = await shiftBoard(name, date);
   const byId = Object.fromEntries(b.staff.map((p) => [p.id, p]));
   const { groups, count } = planning.slotGroups(b.day, slot);
-  // g : sa modèle (plateformes mélangées : « 🟣 Twizz » après le nom de celui qui n'est pas sur celle de la tête)
+  // la plateforme est écrite en tête de sa partie : rien après le nom ; avant le nom « ✅/🔊 » : 🔊 dans le vocal, 🔇 pas dans le vocal
   const who = (x, g) => {
     const p = byId[x.id] || { ...x.c, off: x.off };
     const k = b.stOf(p);
     const t = timesOf(p, k);
-    return `${k === "off" ? "🏖️" : ST[k].e} ${whoOf(x.c)}${g ? planning.platTag(g, x) : ""}${t ? ` ${t}` : ""}`;
+    const v = k === "off" ? "" : voiceOf(x.c.discordId);
+    return `${k === "off" ? "🏖️" : ST[k].e}${v ? `/${v}` : ""} ${whoOf(x.c)}${g ? planning.platTag(g, x) : ""}${t ? ` ${t}` : ""}`;
   };
   // une ligne « Box : 1️⃣ ✅ @Jean ✔️ 19h57 » et son bouton (pas pour un chatteur en day off)
   let seq = 0;
@@ -394,37 +401,46 @@ async function boxView(name, date) {
   const items = [{ text: top, button: button(`g_menu~${date}~${slot}`, "Admin", "🛠️", ButtonStyle.Secondary) }];
   if (!groups.length) items.push({ text: "_Personne au planning sur ce shift._" });
   for (const g of groups) {
-    const held = new Map(); // box -> chatteurs
-    const none = [];
-    for (const x of g.people) {
-      if (!x.boxes.length) none.push(x);
-      for (const k of x.boxes) held.set(k, [...(held.get(k) || []), x]);
+    // une partie par plateforme : « ANNA 🍑 · 🔵 Telegram (Wysper) » puis « ANNA 🍑 · 🟣 Twizz », chacun dans la sienne
+    const parts = planning.platParts(g);
+    const heldBy = (people) => {
+      const m = new Map(); // box -> chatteurs
+      for (const x of people) for (const k of x.boxes) m.set(k, [...(m.get(k) || []), x]);
+      return m;
+    };
+    const all = heldBy(g.people);
+    const n = Math.max(Number(b.day.nbox?.[`${slot}|${g.mid}`]) || 0, ...[...all.keys()].filter(planning.isNum).map(Number), 0);
+    // les box libres vont dans la partie qui a le plus de box numérotées (sinon la première)
+    const nums = (pt) => pt.people.reduce((s, x) => s + x.boxes.filter(planning.isNum).length, 0);
+    const freeIn = parts.reduce((best, pt) => (nums(pt) > nums(best) ? pt : best), parts[0]);
+    for (const pt of parts) {
+      const held = heldBy(pt.people);
+      const head = `## ${planning.partHead(g, pt)}`;
+      const add = (it) => items.push({ ...it, cont: head });
+      const box = (k, label) => (held.get(k) || []).forEach((x) => add(line(`### Box : ${label}`, x)));
+      items.push({ sep: true }, { text: head, keep: true, grp: pt === parts[0] });
+      if (held.has("all")) box("all", planning.boxesE(["all"]));
+      for (let k = 1; k <= n; k++) {
+        if (held.get(String(k))?.length) box(String(k), planning.boxesE([String(k)]));
+        else if (pt === freeIn && !all.get(String(k))?.length) add({ text: `### Box : ${planning.boxesE([String(k)])} 🔓 Box libre` });
+      }
+      if (held.has("vip")) box("vip", planning.VIP);
+      // sans box (« Box : 🔴 ») : celui qui en a une ailleurs sur ce shift reste en petit (son bouton est sur sa ligne de box), les autres ont la leur
+      const none = pt.people.filter((x) => !x.boxes.length);
+      for (const x of none.filter((x) => !withBox.has(x.id))) add(line("### Box : 🔴", x));
+      const here = none.filter((x) => withBox.has(x.id));
+      if (here.length) add({ text: `-# Sans box ici : ${here.map((x) => who(x)).join(", ")}` });
     }
-    const n = Math.max(Number(b.day.nbox?.[`${slot}|${g.mid}`]) || 0, ...[...held.keys()].filter(planning.isNum).map(Number), 0);
-    const head = `## ${planning.modelHead(g)}`;
-    const add = (it) => items.push({ ...it, cont: head });
-    const box = (k, label) => (held.get(k) || []).forEach((x) => add(line(`### Box : ${label}`, x, g)));
-    items.push({ sep: true }, { text: head, keep: true });
-    if (held.has("all")) box("all", planning.boxesE(["all"]));
-    for (let k = 1; k <= n; k++) {
-      if (held.get(String(k))?.length) box(String(k), planning.boxesE([String(k)]));
-      else add({ text: `### Box : ${planning.boxesE([String(k)])} ⬜ libre` });
-    }
-    if (held.has("vip")) box("vip", planning.VIP);
-    // sans box : celui qui en a une ailleurs sur ce shift reste en petit (son bouton est sur sa ligne de box), les autres ont la leur
-    for (const x of none.filter((x) => !withBox.has(x.id))) add(line("### Sans box :", x, g));
-    const here = none.filter((x) => withBox.has(x.id));
-    if (here.length) add({ text: `-# Sans box ici : ${here.map((x) => who(x, g)).join(", ")}` });
   }
   if (extra.length) items.push({ sep: true }, { text: `➕ En plus (pas au planning) : ${extra.map((u) => `<@${u}>`).join(", ")}` });
   const rows = [clockInRow(name, button(`pm_open~${date}~${slot}`, "Modifier le shift", "✏️", ButtonStyle.Primary)), cutRow()];
   // 40 éléments par message Discord : un grand shift (un bouton par chatteur) part sur deux messages, l'un sous l'autre
   const list = mergeTexts(items);
-  // chaque modèle reste entière dans un message (son titre porte le poids de sa liste)
+  // chaque modèle reste entière dans un message, toutes ses plateformes (son premier titre porte le poids de tout)
   list.forEach((it, k) => {
-    if (!it.keep) return;
+    if (!it.grp) return;
     let c = 1;
-    for (let j = k + 1; j < list.length && !list[j].sep && !list[j].keep; j++) c += list[j].button ? 3 : 1;
+    for (let j = k + 1; j < list.length && !list[j].grp && !(list[j].sep && !list[j + 1]?.keep); j++) if (!(list[j].sep && list[j + 1]?.grp)) c += list[j].button ? 3 : 1;
     it.grpCost = c;
   });
   const views = v2Messages(list, { color: sh.color, rows });
@@ -1499,9 +1515,15 @@ async function handleInteraction(i) {
   }
 }
 client.on(Events.InteractionCreate, handleInteraction);
+let voiceBoxT = null;
 client.on(Events.VoiceStateUpdate, (o, n) => {
   afk.onVoice(o, n);
   voice.onVoice(o, n).catch((e) => console.error("Vocal :", e.message));
+  // 🔊 / 🔇 du salon box : mis à jour dès qu'un chatteur arrive dans un vocal ou en part
+  if ((o?.channelId || null) !== (n?.channelId || null) && data.boxMsg?.key) {
+    clearTimeout(voiceBoxT);
+    voiceBoxT = setTimeout(() => boxLock(() => refreshBox(data.boxMsg?.key?.slice(0, 10))).catch((e) => console.error("Salon box (vocal) :", e.message)), 2000);
+  }
 });
 
 // ================== MODULES (planning modifiable, day off, vocaux) ==================
