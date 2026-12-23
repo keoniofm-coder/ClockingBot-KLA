@@ -66,7 +66,7 @@ async function homeView(st) {
 
 // ---------- Un chatteur (nouveau ou existant) ----------
 async function editView(st) {
-  const cat = await appSync.appCatalog();
+  const [cat, tpl] = await Promise.all([appSync.appCatalog(), appSync.planTemplate().catch(() => null)]);
   const d = st.d;
   const accts = cat.accounts.slice(0, 25);
   const acctName = (k) => {
@@ -83,7 +83,11 @@ async function editView(st) {
       `Nom : **${d.name || "—"}** · Discord : ${d.uid ? `<@${d.uid}>` : "pas relié"}`,
       `Shift : **${slotsTxt(d.slots)}** · ${daysTxt(d.days)}`,
       `Modèles : ${d.accts.length ? d.accts.map(acctName).map((x) => `**${x}**`).join(", ") : "aucune"}`,
-      d.apply ? "-# 📅 Le planning déjà fait (d'aujourd'hui à la fin de la semaine prochaine) suit ces shifts et ces modèles ; ses box restent." : "-# 📅 Le planning déjà fait ne bouge pas.",
+      tpl && isNew
+        ? "-# 📅 Ajouté au planning de base sur ces shifts (et aux jours déjà faits). Ensuite, le planning se change dans l'app."
+        : tpl
+        ? "-# 📅 Le planning (de base et des jours) ne bouge pas : il se change dans l'app, onglet Planning."
+        : d.apply ? "-# 📅 Le planning déjà fait (d'aujourd'hui à la fin de la semaine prochaine) suit ces shifts et ces modèles ; ses box restent." : "-# 📅 Le planning déjà fait ne bouge pas.",
     ].filter(Boolean).join("\n"),
     components: [
       row(user),
@@ -116,7 +120,7 @@ async function editView(st) {
       row(
         button("cm_ok", isNew ? "Créer" : "Enregistrer", "✅", ButtonStyle.Success, !d.name),
         button("cm_nm", "Nom…", "✍️", ButtonStyle.Secondary),
-        button("cm_ap", d.apply ? "Planning : suit" : "Planning : ne bouge pas", "📅", d.apply ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        ...(tpl ? [] : [button("cm_ap", d.apply ? "Planning : suit" : "Planning : ne bouge pas", "📅", d.apply ? ButtonStyle.Primary : ButtonStyle.Secondary)]),
         button("cm_back", "Retour", "↩️", ButtonStyle.Secondary)
       ),
     ],
@@ -149,7 +153,7 @@ async function save(st) {
   ctx.publishMembers?.();
   let dates = [];
   if (d.apply) {
-    dates = await appSync.applyHabit(r.id, shift, today());
+    dates = await appSync.applyHabit(r.id, shift, today(), { add: r.created || r.reactivated });
     dates.forEach((x) => ctx.refresh?.(x));
   }
   const what = [slotsTxt(d.slots), d.uid ? `relié à <@${d.uid}>` : "pas relié à Discord"].join(" · ");
@@ -233,4 +237,4 @@ async function handle(i) {
   return render(i, st);
 }
 
-module.exports = { ctx, open, handle, states, cleanName, save, draftOf };
+module.exports = { ctx, open, handle, states, cleanName, save, draftOf, editView };

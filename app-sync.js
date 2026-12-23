@@ -419,10 +419,12 @@ async function saveChatter({ id, name, uid, shift }) {
 }
 // Met le planning déjà fait d'aujourd'hui à la fin de la semaine prochaine sur son shift habituel (comme l'app),
 // en gardant ses box sur les shifts et les modèles qui ne changent pas. Renvoie les jours modifiés.
-// Avec le planning habituel de l'app (config/planning), c'est lui qui change, et les jours déjà faits suivent.
-async function applyHabit(cid, shift, from) {
+// Avec le planning de base de l'app (config/planning) : il ne se change que dans l'app, onglet Planning (Kéoni,
+// 23 déc. 2026) ; depuis Discord on ne change que le jour (la fiche, ✏️ Modifier le shift). Seule exception : un
+// chatteur ajouté depuis Discord (add) y est mis sur ses shifts, et les jours déjà faits suivent.
+async function applyHabit(cid, shift, from, { add = false } = {}) {
   const tpl = await planTemplate();
-  if (tpl) return applyTemplate(cid, shift, from, tpl);
+  if (tpl) return add && !Object.values(tpl).some((s) => s.chatterId === cid) ? applyTemplate(cid, shift, from, tpl) : [];
   const to = addDays(from, 13 - weekday(from));
   const [rows, offs] = await Promise.all([
     rest("GET", `select=id,data&coll=eq.plan&id=gte.${enc(from)}&id=lte.${enc(to)}`),
@@ -490,8 +492,8 @@ async function fillDays(dates) {
   }
   return done;
 }
-// Son shift habituel changé depuis Discord : ses lignes du planning habituel (box gardées sur les modèles qu'il
-// garde), puis les jours déjà faits. Renvoie les jours modifiés.
+// Un chatteur ajouté depuis Discord : ses lignes dans le planning habituel, puis les jours déjà faits. Renvoie les
+// jours modifiés.
 async function applyTemplate(cid, shift, from, tpl) {
   const slots = habSlots(shift);
   const accts = shift?.accts || [];

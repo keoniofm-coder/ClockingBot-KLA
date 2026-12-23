@@ -1,10 +1,11 @@
 // ================== 👤 LA FICHE D'UN CHATTEUR ==================
 // Sous le panneau du shift, la barre « 🔎 Modifs chatteurs » : on tape un nom, sa fiche s'ouvre, une fenêtre déjà
 // remplie avec ce qu'il a ce jour-là : ses modèles, son ou ses shifts et son compte Discord (pas de box : elles se
-// donnent shift par shift, ✏️ Modif par shift). Tout est enregistré d'un coup dans le planning de l'app, pour ce jour-là
-// ou comme shift habituel.
-// ➕ Ajouter un chatteur : la même fenêtre pour en créer un (Équipe dans l'app, et le planning déjà fait suit) ; elle
-// s'ouvre aussi quand on cherche quelqu'un qui n'est pas encore dans l'app (son nom et son compte déjà remplis).
+// donnent shift par shift, ✏️ Modif par shift). Tout est enregistré d'un coup dans le planning de ce jour-là seulement :
+// le planning de base ne se change que dans l'app (onglet Planning).
+// ➕ Ajouter un chatteur : la même fenêtre pour en créer un (Équipe dans l'app) ; il est mis au planning de base sur
+// ses shifts (la seule chose que Discord y change) et les jours déjà faits suivent. Elle s'ouvre aussi quand on
+// cherche quelqu'un qui n'est pas encore dans l'app (son nom et son compte déjà remplis).
 // Discord ne remplit pas une fenêtre déjà ouverte : le chatteur se choisit dans la barre, avant d'ouvrir sa fiche.
 // La 5e case : son wallet crypto (l'adresse où il est payé), aussi dans l'onglet Équipe de l'app.
 // Custom ids : cf_save~date~créneau~chatterId~n (sa fiche), cf_new~date~créneau~n (nouveau chatteur), n : ui.fresh()
@@ -67,14 +68,8 @@ async function openFiche(i, { date, slot, cid, uid }) {
     .setTitle(`👤 ${c.name} · ${shortDay(date)}`.slice(0, 45))
     .addLabelComponents(
       label("Modèle(s)").setStringSelectMenuComponent(acctsPick(d.cat, accts)),
-      label("Shift(s)", "Deux = double shift · aucun = retiré du planning de ce jour").setStringSelectMenuComponent(slotsPick(slots, 0)),
+      label("Shift(s)", `Seulement le ${dayLabel(date)} · deux = double shift · aucun = retiré ce jour-là`.slice(0, 100)).setStringSelectMenuComponent(slotsPick(slots, 0)),
       label("Compte Discord", !c.discordId && uid ? "Pas encore relié : envoie pour relier ce compte" : undefined).setUserSelectMenuComponent(userPick(c.discordId || uid)),
-      label("Pour un soir ou shift habituel ?").setStringSelectMenuComponent(
-        new StringSelectMenuBuilder().setCustomId("keep").setRequired(true).setMinValues(1).setMaxValues(1).addOptions(
-          { label: "Pour un soir", value: "day", emoji: "📅", description: `Seulement le ${dayLabel(date)}`.slice(0, 100), default: true },
-          { label: "Shift habituel", value: "habit", emoji: "🔁", description: "Enregistré dans Équipe, le planning à venir suit" }
-        )
-      ),
       label("Wallet crypto", "L'adresse où il est payé (vide = aucune)").setTextInputComponent(walletInput(c.wallet))
     );
   return i.showModal(m);
@@ -91,7 +86,7 @@ async function openFor(i, { date, slot, uid, user, member }) {
   if (c) return openFiche(i, { date, slot, cid: c.id, uid });
   return openNew(i, { date, slot, uid, name: chatters.cleanName(names[0] || "") });
 }
-// ➕ Un nouveau chatteur : son nom, son compte, ses modèles et son shift habituels, ses box ce jour-là
+// ➕ Un nouveau chatteur : son nom, son compte, ses modèles et son ou ses shifts (planning de base)
 async function openNew(i, { date, slot, uid, name: name0 }) {
   const no = disabled(i);
   if (no) return reply(i, { content: no });
@@ -107,7 +102,7 @@ async function openNew(i, { date, slot, uid, name: name0 }) {
       label("Nom").setTextInputComponent(name),
       label("Compte Discord", "Pour qu'il puisse clock in").setUserSelectMenuComponent(userPick(uid)),
       label("Modèle(s)").setStringSelectMenuComponent(acctsPick(cat, [])),
-      label("Shift habituel", "Deux = double shift ; le planning déjà fait suit").setStringSelectMenuComponent(slotsPick([slot], 1)),
+      label("Shift(s)", "Deux = double shift · ajouté au planning de base").setStringSelectMenuComponent(slotsPick([slot], 1)),
       label("Wallet crypto", "L'adresse où il est payé (facultatif)").setTextInputComponent(walletInput(""))
     );
   return i.showModal(m);
@@ -135,10 +130,9 @@ async function saveFiche(i, date, slot0, cid) {
   await i.deferReply({ flags: EPHEMERAL });
   const accts = vals(i, "acc").filter((x) => x.includes("|"));
   const slots = appSync.habSlots({ slots: vals(i, "slots") });
-  const keep = (vals(i, "keep")[0] || "day") === "habit";
   const u = field(i, "getSelectedUsers", "uid")?.first?.();
   const wallet = walletOf(i);
-  let d = await planEdit.actions.load(date);
+  const d = await planEdit.actions.load(date);
   const c = d.byId[cid];
   if (!c) return done(i, "⚠️ Ce chatteur n'est plus dans l'app.", 60000);
   const mids = midsOf(accts);
@@ -151,16 +145,14 @@ async function saveFiche(i, date, slot0, cid) {
     await appSync.setWallet(cid, wallet);
     lines.push(wallet ? `💳 Wallet de **${c.name}** enregistré : \`${wallet}\`` : `💳 Wallet de **${c.name}** effacé.`);
   }
-  // son compte Discord et son shift habituel : comme ➕ Nouveau chatteur / ✏️ Modifier (Équipe dans l'app)
+  // son compte Discord (Équipe dans l'app) ; son shift habituel ne change pas : c'est le planning de base, dans l'app
   const uid = u && u.id !== c.discordId ? u.id : null;
-  if (keep || uid) {
-    if (u) chatters.ctx.remember?.(u, field(i, "getSelectedMembers", "uid")?.get?.(u.id));
+  if (uid) {
+    chatters.ctx.remember?.(u, field(i, "getSelectedMembers", "uid")?.get?.(u.id));
     const orig = chatters.draftOf(c);
-    const r = await chatters.save({ cid, orig, d: { ...orig, ...(uid ? { uid } : {}), ...(keep ? { slots, accts } : {}), apply: keep } });
+    const r = await chatters.save({ cid, orig, d: { ...orig, uid, apply: false } });
     if (!r.ok) return done(i, r.note, 60000);
-    if (uid) lines.push(`🔗 <@${uid}> relié à **${c.name}**.`);
-    if (keep) lines.push(`🔁 Shift habituel enregistré (Équipe) : ${where(slots)} · ${whatOf(d, mids)}${r.days ? ` · 📅 planning à venir mis à jour (${r.days} jour${r.days > 1 ? "s" : ""})` : ""}.`);
-    if (keep) d = await planEdit.actions.load(date);
+    lines.push(`🔗 <@${uid}> relié à **${c.name}**.`);
   }
   // ce jour-là : ses shifts et ses modèles ; ses box restent (celles d'une modèle qu'il n'a plus partent), elles se
   // donnent shift par shift dans ✏️ Modif par shift
@@ -198,7 +190,7 @@ async function saveFiche(i, date, slot0, cid) {
 }
 
 // ---------- Enregistrer un nouveau chatteur ----------
-async function saveNew(i) {
+async function saveNew(i, date) {
   await i.deferReply({ flags: EPHEMERAL });
   const name = chatters.cleanName(field(i, "getTextInputValue", "name"));
   const u = field(i, "getSelectedUsers", "uid")?.first?.();
@@ -228,7 +220,18 @@ async function saveNew(i) {
   if (r.exists) return done(i, `⚠️ Rien n'est créé : **${r.exists.name}** existe déjà dans l'app. Cherche-le dans 🔎 Modifs chatteurs${r.exists.discordId ? "" : " (👤 Pas sur Discord)"}.`, 60000);
   if (!r.ok) return done(i, r.note, 60000);
   if (wallet) await appSync.setWallet(r.id, wallet);
-  return done(i, `➕ **${name}** créé dans l'app (Équipe) : ${where(slots)} · ${whatOf({ cat }, mids)}${u ? ` · relié à <@${u.id}>` : " · pas relié à Discord"}${r.days ? ` · 📅 planning déjà fait mis à jour (${r.days} jour${r.days > 1 ? "s" : ""})` : ""}${wallet ? ` · 💳 wallet enregistré` : ""}.\n-# Ses box se donnent shift par shift : ✏️ Modif par shift.`, 60000);
+  // mis au planning de base (chatters.save) ; ce jour-là aussi si son shift a déjà commencé (le planning déjà fait
+  // ne suit que les shifts pas encore commencés)
+  if (/^\d{4}-\d\d-\d\d$/.test(date || "")) {
+    const day = (await planEdit.actions.load(date)).plan;
+    const has = new Set(day.filter((s) => s.chatterId === r.id).map((s) => s.slot));
+    const patch = {};
+    // un jour encore vide se remplira depuis le planning de base, avec lui
+    if (day.length) for (const sl of slots.filter((k) => !has.has(k))) planEdit.addPatch(patch, appSync.newId(), { slot: sl, chatterId: r.id, accts });
+    if (Object.keys(patch).length) await appSync.writePlan(date, patch, {}, { loud: slots.some((sl) => running(date, sl)) });
+    ctx.refresh?.(date);
+  }
+  return done(i, `➕ **${name}** créé dans l'app (Équipe) et ajouté au planning de base : ${where(slots)} · ${whatOf({ cat }, mids)}${u ? ` · relié à <@${u.id}>` : " · pas relié à Discord"}${r.days ? ` · 📅 planning déjà fait mis à jour (${r.days} jour${r.days > 1 ? "s" : ""})` : ""}${wallet ? ` · 💳 wallet enregistré` : ""}.\n-# Ses box se donnent shift par shift : ✏️ Modif par shift.`, 60000);
 }
 
 async function handle(i) {
@@ -236,7 +239,7 @@ async function handle(i) {
   const no = disabled(i);
   if (no) return reply(i, { content: no });
   if (id === "cf_save" && cid) return saveFiche(i, date, slot, cid);
-  if (id === "cf_new") return saveNew(i);
+  if (id === "cf_new") return saveNew(i, date);
   return reply(i, { content: "Cette fenêtre a expiré." });
 }
 
