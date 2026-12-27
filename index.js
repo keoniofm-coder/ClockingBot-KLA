@@ -13,6 +13,7 @@ const planEdit = require("./planedit");
 const dayoff = require("./dayoff");
 const voice = require("./voice");
 const afk = require("./afk");
+const vocalApp = require("./vocal-app");
 const gestion = require("./gestion");
 const chatters = require("./chatters");
 const penalties = require("./penalties");
@@ -999,6 +1000,8 @@ client.once(Events.ClientReady, async () => {
   require("./wystats").start();
   // écran partagé et messages Wysper des chatteurs en shift : alertes AFK dans le salon Activité Chatteurs
   afk.start();
+  // qui est en vocal et partage son écran, en direct sur l'Accueil de l'app
+  vocalApp.start();
 });
 
 // Clock in en cours oubliés (bot redémarré sans sa mémoire) : retrouvés d'après le pointage de l'app (arrivée
@@ -1518,6 +1521,7 @@ client.on(Events.InteractionCreate, handleInteraction);
 let voiceBoxT = null;
 client.on(Events.VoiceStateUpdate, (o, n) => {
   afk.onVoice(o, n);
+  vocalApp.onVoice(o, n);
   voice.onVoice(o, n).catch((e) => console.error("Vocal :", e.message));
   // 🔊 / 🔇 du salon box : mis à jour dès qu'un chatteur arrive dans un vocal ou en part
   if ((o?.channelId || null) !== (n?.channelId || null) && data.boxMsg?.key) {
@@ -1646,6 +1650,9 @@ Object.assign(voice.ctx, {
     return retourCoupure(i, { uid, names: namesOfUser(m) });
   },
 });
+
+// Vocal et partage d'écran en direct dans l'app
+Object.assign(vocalApp.ctx, { client, guildId: GUILD_ID, namesOf: (uid) => [data.membres[uid]?.name].filter(Boolean) });
 
 // Alertes AFK : écran partagé et messages Wysper pendant le shift (salon Activité Chatteurs)
 Object.assign(afk.ctx, {
