@@ -273,7 +273,8 @@ function offScope(chatter, date, off, plan) {
 }
 // Pose un day off avec les règles de l'agence : pas deux fois le même jour, `quota` par mois,
 // et un seul chatteur off par shift le même jour, toutes modèles confondues. removeShifts : le retire du planning ce jour-là.
-async function addOff({ cid, date, note = "", removeShifts = true, by = "discord", t = Date.now() }) {
+// force (admins seulement : fêtes…) : posé même si le shift est déjà pris ; `also` = les chatteurs déjà off sur ce shift.
+async function addOff({ cid, date, note = "", removeShifts = true, by = "discord", force = false, t = Date.now() }) {
   const month = date.slice(0, 7);
   const [chatters, plan, monthOffs, quota] = await Promise.all([appChatters(true), planOf(date), offsBetween(`${month}-01`, `${month}-31`), dayOffQuota()]);
   const byId = Object.fromEntries(chatters.map((c) => [c.id, c]));
@@ -283,16 +284,16 @@ async function addOff({ cid, date, note = "", removeShifts = true, by = "discord
   if (mine.some((o) => o.date === date)) return { error: "already", chatter: c };
   if (mine.length >= quota) return { error: "quota", chatter: c, quota, taken: mine.map((o) => o.date).sort() };
   const scope = offScope(c, date, null, plan);
-  const clash = monthOffs
+  const clashes = monthOffs
     .filter((o) => o.date === date && o.chatterId !== cid && byId[o.chatterId])
     .map((o) => ({ off: o, chatter: byId[o.chatterId], scope: offScope(byId[o.chatterId], date, o, plan) }))
-    .find((x) => x.scope.slots.some((k) => scope.slots.includes(k)));
-  if (clash) return { error: "conflict", chatter: c, scope, other: clash.chatter, otherScope: clash.scope };
+    .filter((x) => x.scope.slots.some((k) => scope.slots.includes(k)));
+  if (clashes.length && !force) return { error: "conflict", chatter: c, scope, other: clashes[0].chatter, otherScope: clashes[0].scope };
   const id = newId();
   await putDoc("offs", id, { chatterId: cid, date, note, at: t, slots: scope.slots, accts: scope.accts, by });
   const removed = removeShifts ? plan.filter((s) => s.chatterId === cid) : [];
   if (removed.length) await writePlan(date, Object.fromEntries(removed.map((s) => [s.sid, null])));
-  return { id, chatter: c, scope, removed: removed.length, count: mine.length + 1, quota };
+  return { id, chatter: c, scope, removed: removed.length, count: mine.length + 1, quota, also: clashes.map((x) => x.chatter) };
 }
 // Chatteur viré : retiré du planning à partir de `from` (box comprises), day off à venir supprimés,
 // inactif dans l'app sans shift habituel. Ses ventes, paies et pointages passés restent. dry : compte sans rien changer.
