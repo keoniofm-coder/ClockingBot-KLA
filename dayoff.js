@@ -2,8 +2,9 @@
 // Un tableau du mois dans le salon day off : les day off à venir (qui, quel jour, sur quel shift et quel
 // modèle) et le compteur de chaque chatteur (0/3). ➕ Poser un day off ouvre une petite fiche avec les 30 prochains
 // jours (plusieurs d'un coup) : chaque chatteur gère les siens (déjà cochés, décocher = retirer), les admins posent
-// et retirent ceux de n'importe qui. Règles de l'agence : 3 par mois et par chatteur, un seul chatteur off par shift
-// le même jour, toutes modèles confondues. Tout est écrit dans l'app (offs/<id>), qui reste la vue complète.
+// et retirent ceux de n'importe qui. Règles de l'agence : `dayOffQuota` par mois et par chatteur, un seul chatteur off
+// par shift le même jour, toutes modèles confondues ; un admin peut en poser un de plus sur un shift déjà pris (fêtes…,
+// Kéoni 27 déc. 2026), un chatteur jamais. Tout est écrit dans l'app (offs/<id>), qui reste la vue complète.
 const { StringSelectMenuBuilder, UserSelectMenuBuilder, ModalBuilder, LabelBuilder, ButtonStyle } = require("discord.js");
 const appSync = require("./app-sync");
 const planning = require("./planning");
@@ -85,7 +86,7 @@ async function boardView(month, { board = false, admin = true } = {}) {
     ]
       .join("\n")
       .slice(0, 4000) || "_Aucun chatteur dans l'app._",
-    footer: { text: `Règles : ${quota} day off par mois · un seul chatteur off par shift le même jour (toutes modèles)` },
+    footer: { text: `Règles : ${quota} day off par mois · un seul chatteur off par shift le même jour (toutes modèles), sauf si un admin le pose` },
   };
   const prev = addMonths(month, -1), next = addMonths(month, 1);
   const nav = board ? "do_mb" : "do_mv";
@@ -162,7 +163,7 @@ async function addView(st) {
     content: [
       st.note,
       "➕ **Poser un day off**",
-      "Choisis le chatteur et le jour. Règles : 3 par mois, un seul off par shift le même jour.",
+      `Choisis le chatteur et le jour. ${quota} par mois. Un shift déjà pris : tu peux quand même (admin).`,
       c ? `Chatteur : **${c.name}** · ${count(c.id)}/${quota} en ${monthLabel(month, true)}` : "",
       st.date ? `Jour : **${planning.dayLabel(st.date)}**` : "",
     ].filter(Boolean).join("\n"),
@@ -178,15 +179,18 @@ async function addView(st) {
     ],
   };
 }
+// « Lina et Will sont aussi off sur ce shift » (posé par un admin sur un shift déjà pris)
+const alsoTxt = (r) => {
+  const l = (r.also || []).map((c) => `**${c.name}**`);
+  return l.length ? `${l.length > 1 ? `${l.slice(0, -1).join(", ")} et ${l.at(-1)} sont` : `${l[0]} est`} aussi off sur ce shift` : "";
+};
 async function addOk(i, st) {
-  const r = await appSync.addOff({ cid: st.cid, date: st.date, removeShifts: st.rm });
+  const r = await appSync.addOff({ cid: st.cid, date: st.date, removeShifts: st.rm, force: true });
   const day = planning.dayLabel(st.date);
   if (r.error === "unknown") return "⛔ Chatteur introuvable dans l'app.";
   if (r.error === "already") return `⛔ **${r.chatter.name}** est déjà en day off le ${day}.`;
   if (r.error === "quota")
     return `⛔ Pas possible : **${r.chatter.name}** a déjà pris ${r.quota} day off en ${monthLabel(monthOf(st.date), true)} (le ${r.taken.map((d) => +d.slice(8)).join(", ")}).`;
-  if (r.error === "conflict")
-    return `⛔ Pas possible : **${r.other.name}** est déjà off le ${day} sur ${await scopeText(r.otherScope)} (un seul off par shift).`;
   const sc = await scopeText(r.scope);
   ctx.refreshPlanning?.(st.date);
   refreshBoard().catch((e) => console.error("Tableau day off :", e.message));
@@ -196,6 +200,7 @@ async function addOk(i, st) {
     [
       `✅ Day off posé : **${r.chatter.name}** le ${day}${sc ? ` (${sc})` : ""} · ${r.count}/${r.quota} ce mois-ci.`,
       r.removed ? `🗓️ Retiré du planning ce jour-là (${r.removed} shift${r.removed > 1 ? "s" : ""}).` : "",
+      alsoTxt(r) && `⚠️ ${alsoTxt(r)}.`,
     ].filter(Boolean).join("\n"),
     30000
   );
@@ -303,11 +308,11 @@ function dayFields(days, desc) {
 // ➕ admin : le chatteur (recherche, ou pas sur Discord), les jours, le retirer du planning ou non
 async function openAddAdmin(i) {
   const td = today();
-  const [days, chatters] = await Promise.all([quick(windowInfo(td)), quick(appSync.appChatters())]);
+  const [days, chatters, quota] = await Promise.all([quick(windowInfo(td)), quick(appSync.appChatters()), quick(appSync.dayOffQuota())]);
   if (!days || !chatters) return reply(i, { content: "⏳ L'app répond lentement : réessaie dans un instant." });
   const nd = chatters.filter((c) => c.active && !c.discordId).sort((a, b) => a.name.localeCompare(b.name, "fr")).slice(0, 25);
   const m = new ModalBuilder().setCustomId("do_addm").setTitle("🏖️ Poser des day off").addLabelComponents(
-    label("Chatteur", "3 par mois · un seul chatteur off par shift le même jour").setUserSelectMenuComponent(
+    label("Chatteur", `${quota ? `${quota} par mois · ` : ""}shift déjà pris : tu peux quand même (admin)`).setUserSelectMenuComponent(
       new UserSelectMenuBuilder().setCustomId("who").setRequired(false).setMinValues(0).setMaxValues(1).setPlaceholder("🔎 Tape son nom")
     )
   );
@@ -322,9 +327,9 @@ async function openAddAdmin(i) {
 }
 // ➕ un chatteur pour lui-même : ses day off déjà cochés (décocher = retirer), à partir du 3e jour
 async function openAddSelf(i, c) {
-  const days = await quick(windowInfo(selfFrom(), c));
+  const [days, quota] = await Promise.all([quick(windowInfo(selfFrom(), c)), quick(appSync.dayOffQuota())]);
   if (!days) return reply(i, { content: "⏳ L'app répond lentement : réessaie dans un instant." });
-  return i.showModal(new ModalBuilder().setCustomId(`do_selfm~${c.id}`).setTitle(`🏖️ Mes day off · ${c.name}`.slice(0, 45)).addLabelComponents(...dayFields(days, "3 par mois, pas demain ni après-demain ; décoche pour en retirer")));
+  return i.showModal(new ModalBuilder().setCustomId(`do_selfm~${c.id}`).setTitle(`🏖️ Mes day off · ${c.name}`.slice(0, 45)).addLabelComponents(...dayFields(days, `${quota ? `${quota} par mois, pas` : "Pas"} demain ni après-demain ; décoche pour en retirer`)));
 }
 // ➖ Retirer : les day off à venir (les siens pour un chatteur)
 async function openRem(i, c) {
@@ -346,12 +351,13 @@ async function selfOf(i) {
   const names = [i.member?.displayName, i.user.globalName, i.user.username].filter(Boolean);
   return quick(appSync.chatterOf(i.user.id, names, false), 1500);
 }
-// Pose les jours un par un (règles vérifiées à chaque fois) ; renvoie les lignes du compte rendu
-async function poseDays(c, dates, { removeShifts = true, by = "discord" } = {}) {
+// Pose les jours un par un (règles vérifiées à chaque fois) ; renvoie les lignes du compte rendu.
+// force : posé par un admin, même sur un shift déjà pris (jamais pour un chatteur qui pose les siens)
+async function poseDays(c, dates, { removeShifts = true, by = "discord", force = false } = {}) {
   const out = [];
   const touched = new Set();
   for (const date of [...dates].sort()) {
-    const r = await appSync.addOff({ cid: c.id, date, removeShifts, by });
+    const r = await appSync.addOff({ cid: c.id, date, removeShifts, by, force });
     const day = dayShort(date);
     if (r.error === "already") out.push(`ℹ️ ${day} : déjà en day off.`);
     else if (r.error === "quota") out.push(`⛔ ${day} : déjà ${r.quota} day off en ${monthLabel(monthOf(date), true)} (le ${r.taken.map((d) => +d.slice(8)).join(", ")}).`);
@@ -359,7 +365,7 @@ async function poseDays(c, dates, { removeShifts = true, by = "discord" } = {}) 
     else if (r.error) out.push(`⛔ ${day} : chatteur introuvable dans l'app.`);
     else {
       const sc = await scopeText(r.scope);
-      out.push(`✅ ${day}${sc ? ` (${sc})` : ""} · ${r.count}/${r.quota} en ${monthLabel(monthOf(date), true)}${r.removed ? ` · retiré du planning (${r.removed} shift${r.removed > 1 ? "s" : ""})` : ""}`);
+      out.push(`✅ ${day}${sc ? ` (${sc})` : ""} · ${r.count}/${r.quota} en ${monthLabel(monthOf(date), true)}${r.removed ? ` · retiré du planning (${r.removed} shift${r.removed > 1 ? "s" : ""})` : ""}${alsoTxt(r) ? ` · ⚠️ ${alsoTxt(r)}` : ""}`);
       touched.add(date);
     }
   }
@@ -381,7 +387,7 @@ async function submitAdd(i) {
   const c = u ? chatters.find((x) => x.discordId === u.id) || (await appSync.chatterOf(u.id, [m?.displayName, u.globalName, u.username].filter(Boolean), false)) : chatters.find((x) => x.id === nd);
   if (!c) return done(i, u ? `⚠️ <@${u.id}> n'est relié à aucun chatteur de l'app : relie-le dans sa fiche (🔎 Modifs chatteurs).` : "⚠️ Choisis le chatteur.", 30000);
   if (!dates.length) return done(i, "⚠️ Coche au moins un jour.", 30000);
-  const { out, touched } = await poseDays(c, dates, { removeShifts: (vals(i, "rm")[0] || "yes") === "yes" });
+  const { out, touched } = await poseDays(c, dates, { removeShifts: (vals(i, "rm")[0] || "yes") === "yes", force: true });
   after(touched);
   return done(i, [`🏖️ **${c.name}**`, ...out].join("\n").slice(0, 1900), 60000);
 }
