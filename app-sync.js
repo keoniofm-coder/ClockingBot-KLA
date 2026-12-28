@@ -350,6 +350,23 @@ async function retireChatter(cid, from, { dry = false } = {}) {
   }
   return { shifts, dates: dates.sort(), offs: offs.length };
 }
+// Day off retiré : ses shifts du planning de base reviennent ce jour-là, s'il est déjà fait (avant, il manquait au
+// planning). Une box numérotée prise par un autre entre-temps lui reste. Renvoie les shifts remis (["soir"]).
+async function dropOff(o, t = Date.now()) {
+  await delDoc("offs", o.id);
+  const [tpl, day, chatters] = await Promise.all([planTemplate(), planOf(o.date), appChatters(true)]);
+  if (!tpl || !day.length || !chatters.some((c) => c.id === o.chatterId && c.active)) return [];
+  const patch = {};
+  for (const [sid, s] of Object.entries(tpl)) {
+    if (s.chatterId !== o.chatterId || t >= shiftEnd(o.date, s.slot) || day.some((x) => x.chatterId === o.chatterId && x.slot === s.slot)) continue;
+    const taken = (m, b) => /^\d+$/.test(b) && day.some((x) => x.slot === s.slot && boxesOf(x.boxes?.[m]).includes(b));
+    const boxes = Object.fromEntries(Object.entries(s.boxes || {}).map(([m, v]) => [m, boxesOf(v).filter((b) => !taken(m, b))]).filter(([, v]) => v.length));
+    patch[day.some((x) => x.sid === sid) ? newId() : sid] = fullEntry({ ...s, boxes });
+  }
+  const slots = Object.values(patch).map((s) => s.slot);
+  if (slots.length) await writePlan(o.date, patch);
+  return SLOT_ORDER.filter((k) => slots.includes(k));
+}
 // Chatteurs en coupure en ce moment (pas encore revenus)
 async function openCoupures(t = Date.now()) {
   const today = parisParts(t).date;
@@ -963,7 +980,7 @@ module.exports = {
   enabled, RETARD_TOLERANCE, ABSENT_AFTER_H, SLOT_OF, START_OF,
   appChatters, appCatalog, chatterOf, boxCounts, setBoxCount, linkDiscord, migrateLinks, publishMembers, habSlots, habitOf, saveChatter, applyHabit, copyPlan, planCounts, slotCounts, plannedFor,
   onClockIn, onClockOut, sweepAbsents, coverShifts, coversSlot, markCoupure, endCoupure, markBackup, endBackup, closeStaleCoupures, shiftEnd, setMark, slotStaff, lateness, shiftDay,
-  planningDay, planOf, plansBetween, writePlan, planTemplate, fillDays, hooks, plannedSlotAt, plannedAccts, pendingPost, finishPost,
+  planningDay, planOf, plansBetween, writePlan, planTemplate, dropOff, fillDays, hooks, plannedSlotAt, plannedAccts, pendingPost, finishPost,
   offsBetween, offScope, addOff, delDoc, dayOffQuota, readMarks, newId, retireChatter, openCoupures, penaltiesIn, addPenalty, delPenalty,
   setWallet, primesIn, addPrime, delPrime, reattribsIn, reattribsToShow, addReattrib, delReattrib, markReattribShown,
   loadBotState, saveBotState, openClockIns,

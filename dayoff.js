@@ -229,15 +229,24 @@ async function remView(st) {
     ],
   };
 }
+// Retire des day off et remet chacun au planning de ces jours : « 📅 Remis au planning : Jojo (lun. 5 janv., Soir) »
+async function dropAll(gone) {
+  const l = [];
+  for (const o of gone) {
+    const slots = await appSync.dropOff(o);
+    if (slots.length) l.push(`${o.chatter ? `**${o.chatter.name}** ` : ""}(${dayShort(o.date)}, ${slots.map((k) => SLOTS.find((s) => s.k === k)?.l || k).join(" + ")})`);
+  }
+  return l.length ? `📅 Remis au planning : ${l.join(", ")}` : "";
+}
 async function remOk(i, st) {
   const td = today();
   const { list } = await offsWithScope(td, appSync.addDays(td, 90));
   const gone = list.filter((o) => (st.pick || []).includes(o.id));
-  for (const o of gone) await appSync.delDoc("offs", o.id);
+  const back = await dropAll(gone);
   for (const d of new Set(gone.map((o) => o.date))) ctx.refreshPlanning?.(d);
   refreshBoard().catch((e) => console.error("Tableau day off :", e.message));
   states.delete(i.user.id);
-  return done(i, gone.length ? `🗑️ Day off retiré : ${gone.map((o) => `**${o.chatter.name}** (${dayShort(o.date)})`).join(", ")}.` : "Rien à retirer.", 30000);
+  return done(i, gone.length ? [`🗑️ Day off retiré : ${gone.map((o) => `**${o.chatter.name}** (${dayShort(o.date)})`).join(", ")}.`, back].filter(Boolean).join("\n") : "Rien à retirer.", 30000);
 }
 
 // ---------- Mes day off (pour chaque chatteur) ----------
@@ -400,11 +409,11 @@ async function submitSelf(i, cid) {
   const want = new Set([...vals(i, "d0"), ...vals(i, "d1")].filter((d) => d >= from));
   const mine = (await appSync.offsBetween(from, appSync.addDays(from, WINDOW - 1))).filter((o) => o.chatterId === cid);
   const gone = mine.filter((o) => !want.has(o.date));
-  for (const o of gone) await appSync.delDoc("offs", o.id);
+  const back = await dropAll(gone);
   const { out, touched } = await poseDays(c, [...want].filter((d) => !mine.some((o) => o.date === d)), { by: "self" });
   gone.forEach((o) => touched.add(o.date));
   after(touched);
-  const lines = [...(gone.length ? [`🗑️ Retiré${gone.length > 1 ? "s" : ""} : ${gone.map((o) => dayShort(o.date)).join(", ")}`] : []), ...out];
+  const lines = [...(gone.length ? [`🗑️ Retiré${gone.length > 1 ? "s" : ""} : ${gone.map((o) => dayShort(o.date)).join(", ")}`] : []), ...(back ? [back] : []), ...out];
   return done(i, [`🏖️ **Tes day off, ${c.name}**`, ...(lines.length ? lines : ["Rien n'a changé."])].join("\n").slice(0, 1900), 60000);
 }
 async function submitRem(i) {
@@ -415,9 +424,9 @@ async function submitRem(i) {
   const { list } = await offsWithScope(td, appSync.addDays(td, 90));
   const ids = vals(i, "ids");
   const gone = list.filter((o) => ids.includes(o.id) && (admin || o.chatterId === me?.id));
-  for (const o of gone) await appSync.delDoc("offs", o.id);
+  const back = await dropAll(gone);
   after(new Set(gone.map((o) => o.date)));
-  return done(i, gone.length ? `🗑️ Day off retiré : ${gone.map((o) => `**${o.chatter.name}** (${dayShort(o.date)})`).join(", ")}.` : "Rien à retirer.", 30000);
+  return done(i, gone.length ? [`🗑️ Day off retiré : ${gone.map((o) => `**${o.chatter.name}** (${dayShort(o.date)})`).join(", ")}.`, back].filter(Boolean).join("\n") : "Rien à retirer.", 30000);
 }
 
 // ---------- Interactions (boutons et menus do_…) ----------
