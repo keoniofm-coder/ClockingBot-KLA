@@ -227,6 +227,6 @@ function chunkEmbeds(embeds) {
 }
 
 module.exports = {
-  SLOTS, planningEmbeds, slotLines, rosterLines, slotGroups, chunkEmbeds, dayLabel, boxList, boxesS, boxesT, boxesE, boxLabel, isNum, soloAll, boxIdx, VIP, boxTag, modelHead, modelMark, platTag, platNote, platParts, partHead,
+  SLOTS, planningEmbeds, slotLines, rosterLines, slotGroups, chunkEmbeds, dayLabel, boxList, boxesS, boxesT, boxesE, boxLabel, isNum, soloAll, boxIdx, VIP, boxTag, modelHead, modelMark, platTag, platNote, platParts, platTitle, partHead,
   setBoxEmojis, BOX_ORDER, cap, withEmoji,
 };

@@ -1,9 +1,10 @@
 // ================== ✏️ MODIFIER UN SHIFT D'UN COUP ==================
-// Une fenêtre avec une case par modèle ; dans chaque case, un chatteur par ligne suivi de ses box :
+// Une fenêtre avec une case par modèle et plateforme (« ANNA 🍑 · Telegram (Wysper) », « ANNA 🍑 · Twizz »…) ; dans
+// chaque case, un chatteur par ligne suivi de ses box :
 //   Jean 1 2
 //   Jojo 3
 //   Momo
-// On change quelqu'un de modèle en déplaçant sa ligne dans une autre case, on le retire du shift en effaçant
+// On change quelqu'un de modèle ou de plateforme en déplaçant sa ligne dans une autre case, on le retire du shift en effaçant
 // sa ligne, on ajoute quelqu'un en tapant son prénom (le début suffit). Tout est enregistré d'un coup dans le
 // planning de l'app (plan/<date>), qui reste la vue complète. Une box n'est qu'à un seul chatteur.
 const { ModalBuilder, TextInputBuilder, TextInputStyle, ButtonStyle } = require("discord.js");
@@ -14,7 +15,7 @@ const { SLOTS, boxList, boxesT, boxIdx, isNum, soloAll, withEmoji, dayLabel } = 
 
 // Fourni par index.js : isAdmin(i), refresh(date)
 const ctx = {};
-// Le texte envoyé, gardé pour le corriger après une erreur : userId -> { date, slot, texts: { mid: texte } }
+// Le texte envoyé, gardé pour le corriger après une erreur : userId -> { date, slot, texts: { "modèle|plateforme": texte } }
 const drafts = new Map();
 
 const slotOf = (k) => SLOTS.find((s) => s.k === k);
@@ -30,39 +31,46 @@ const boxText = (l) => soloAll(l).map((b) => (b === "vip" ? "VIP" : b)).join(" "
 const boxWords = (l) => boxesT(l) || "sans box";
 const rank = (l) => boxIdx(l);
 
-// Le shift tel qu'il est maintenant, et les modèles de la fenêtre (5 cases au plus : celles du shift d'abord)
+// Le shift tel qu'il est maintenant, et les cases de la fenêtre : une par compte (modèle + plateforme), 5 au plus
+// (limite de Discord), ceux du shift d'abord
 async function loadShift(date, slot) {
   const [day, cat] = await Promise.all([appSync.planningDay(date), appSync.appCatalog()]);
   const byId = Object.fromEntries(day.chatters.map((c) => [c.id, c]));
   const here = day.plan.filter((s) => s.slot === slot && byId[s.chatterId]);
   const mName = (mid) => cat.models[mid]?.name || mid;
-  const alpha = (a, b) => mName(a).localeCompare(mName(b), "fr");
-  const onShift = [...new Set(here.flatMap((s) => midsOf(s.accts)))].filter((m) => cat.models[m]).sort(alpha);
-  const others = Object.keys(cat.models).filter((m) => cat.models[m].active !== false && !onShift.includes(m)).sort(alpha);
-  const mids = [...onShift, ...others].slice(0, 5).sort(alpha);
-  return { day, cat, byId, here, mids, mName, off: new Set(day.offs) };
+  const pName = (k) => (k.split("|")[1] ? cat.platName(k.split("|")[1]) : "");
+  const known = (k) => cat.models[k.split("|")[0]];
+  // Anna Telegram, Anna Twizz, Axelle Telegram… : les box sont sur Telegram, il passe devant
+  const order = (a, b) => mName(a.split("|")[0]).localeCompare(mName(b.split("|")[0]), "fr") || !/telegram/i.test(pName(a)) - !/telegram/i.test(pName(b)) || pName(a).localeCompare(pName(b), "fr");
+  const onShift = [...new Set(here.flatMap((s) => s.accts || []))].filter(known).sort(order);
+  const all = [...new Set([...onShift, ...cat.accounts.map((a) => a.key).sort(order)])];
+  return { day, cat, byId, here, all, keys: all.slice(0, 5).sort(order), order, mName, pName, off: new Set(day.offs) };
 }
 // Box d'un chatteur sur une modèle (toutes ses lignes de ce shift)
 const boxesOf = (entries, mid) => boxList(entries.flatMap((s) => boxList(s.boxes?.[mid])));
 
 // ---------- La fenêtre ----------
-// Toutes les modèles du shift, ou une seule (bouton ✏️ d'une modèle sous le message du salon box, ou sa box au pointage)
+// Tous les comptes du shift, ou ceux d'une seule modèle (bouton ✏️ d'une modèle sous le message du salon box, ou sa box
+// au pointage). Les box sont à une modèle : quelqu'un sur ses deux plateformes les a écrites dans la 1re case où il est.
 function modalOf(D, date, slot, texts) {
   const sl = slotOf(slot);
-  const one = D.mids.length === 1 && D.only;
-  const title = one ? `✏️ ${withEmoji(D.mName(D.mids[0]))} · ${sl.l} ${shortDay(date)}` : `${sl.emoji} ${sl.l} · ${shortDay(date)}`;
+  const mids = midsOf(D.keys);
+  const title = mids.length === 1 && D.only ? `✏️ ${withEmoji(D.mName(mids[0]))} · ${sl.l} ${shortDay(date)}` : `${sl.emoji} ${sl.l} · ${shortDay(date)}`;
   const m = new ModalBuilder().setCustomId(`pm_save~${date}~${slot}~${fresh()}`).setTitle(title.slice(0, 45));
-  for (const mid of D.mids) {
-    const on = D.here.filter((s) => midsOf(s.accts).includes(mid));
-    const people = [...new Set(on.map((s) => s.chatterId))]
-      .map((cid) => ({ c: D.byId[cid], l: boxesOf(on.filter((s) => s.chatterId === cid), mid) }))
+  const shown = new Set();
+  for (const key of D.keys) {
+    const mid = key.split("|")[0];
+    const people = [...new Set(D.here.filter((s) => (s.accts || []).includes(key)).map((s) => s.chatterId))]
+      .map((cid) => {
+        const first = !shown.has(`${cid}|${mid}`);
+        shown.add(`${cid}|${mid}`);
+        return { c: D.byId[cid], l: first ? boxesOf(D.here.filter((s) => s.chatterId === cid), mid) : [] };
+      })
       .sort((a, b) => rank(a.l) - rank(b.l) || a.c.name.localeCompare(b.c.name, "fr"));
-    const plats = [...new Set(on.flatMap((s) => (s.accts || []).filter((k) => k.startsWith(mid + "|")).map((k) => D.cat.platName(k.split("|")[1]))))];
-    const n = Number(D.day.nbox?.[`${slot}|${mid}`]) || 0;
-    const label = [withEmoji(D.mName(mid)).toLocaleUpperCase("fr"), plats.join(" + "), n ? `${n} box` : ""].filter(Boolean).join(" · ");
-    const value = texts ? texts[mid] ?? "" : people.map((p) => [p.c.name, boxText(p.l)].filter(Boolean).join(" ")).join("\n");
+    const label = `${withEmoji(D.mName(mid)).toLocaleUpperCase("fr")} · ${planning.platTitle([D.pName(key)])}`;
+    const value = texts ? texts[key] ?? "" : people.map((p) => [p.c.name, boxText(p.l)].filter(Boolean).join(" ")).join("\n");
     const input = new TextInputBuilder()
-      .setCustomId(`m~${mid}`)
+      .setCustomId(`m~${key}`)
       .setLabel(label.slice(0, 45))
       .setStyle(TextInputStyle.Paragraph)
       .setRequired(false)
@@ -73,15 +81,15 @@ function modalOf(D, date, slot, texts) {
   }
   return m;
 }
-// Ouvre la fenêtre (Discord laisse 3 s : une seule lecture du planning) ; only : les modèles à montrer
+// Ouvre la fenêtre (Discord laisse 3 s : une seule lecture du planning) ; only : les modèles (ou comptes) à montrer
 async function openModal(i, date, slot, texts, only = null) {
   if (!ctx.isAdmin(i)) return reply(i, { content: "⛔ Réservé aux admins." });
   if (!appSync.enabled()) return reply(i, { content: "⚠️ Lien avec l'app désactivé : ajoute SUPABASE_URL et SUPABASE_SERVICE_KEY dans Railway." });
   if (!slotOf(slot) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return reply(i, { content: "Ce bouton a expiré." });
   const D = await loadShift(date, slot);
-  const pick = (only || []).filter((m) => D.cat.models[m]).slice(0, 5);
-  if (pick.length) Object.assign(D, { mids: pick, only: true });
-  if (!D.mids.length) return reply(i, { content: "⚠️ Aucune modèle active dans l'app." });
+  const pick = only ? D.all.filter((k) => only.includes(k) || only.includes(k.split("|")[0])).slice(0, 5).sort(D.order) : [];
+  if (pick.length) Object.assign(D, { keys: pick, only: true });
+  if (!D.keys.length) return reply(i, { content: "⚠️ Aucune modèle active dans l'app." });
   return i.showModal(modalOf(D, date, slot, texts));
 }
 
@@ -132,31 +140,35 @@ function findChatter(name, chatters) {
 }
 
 // ---------- Enregistrement ----------
-// texts : { mid: texte } -> le planning de ce shift pour ces modèles ; renvoie { errors } ou { lines }
+// texts : { "modèle|plateforme": texte } -> le planning de ce shift pour ces comptes ; renvoie { errors } ou { lines }
 async function applyTexts(date, slot, texts) {
   const D = await loadShift(date, slot);
-  const mids = Object.keys(texts).filter((m) => D.cat.models[m]);
+  const keys = Object.keys(texts).filter((k) => k.includes("|") && D.cat.models[k.split("|")[0]]);
+  if (!keys.length) return { errors: ["Cette fenêtre date d'avant la mise à jour du bot : ferme-la et rouvre ✏️ Modifier le shift"] };
+  const mids = midsOf(keys);
   const ml = (mid) => withEmoji(D.mName(mid));
+  const al = (k) => [ml(k.split("|")[0]), D.pName(k)].filter(Boolean).join(" ");
   const chatters = Object.values(D.byId);
-  const want = new Map(); // chatteur -> Map(modèle -> box)
+  const want = new Map(); // chatteur -> { on: comptes écrits, bx: Map(modèle -> box) }
   const owner = {};
   const errors = [];
-  for (const mid of mids)
-    for (const raw of String(texts[mid] || "").split("\n")) {
+  for (const key of keys) {
+    const mid = key.split("|")[0];
+    for (const raw of String(texts[key] || "").split("\n")) {
       if (!raw.trim()) continue;
       const { name, boxes } = parseLine(raw);
       const r = findChatter(name, chatters);
       if (r.error) {
-        errors.push(`${ml(mid)} · ${r.error}`);
+        errors.push(`${al(key)} · ${r.error}`);
         continue;
       }
       const bad = boxes.filter((b) => isNum(b) && !(Number(b) >= 1 && Number(b) <= 15));
-      if (bad.length) errors.push(`${ml(mid)} · ${r.c.name} : Box ${bad.join(", ")} n'existe pas (de 1 à 15, all ou VIP)`);
-      const m = want.get(r.c.id) || new Map();
-      want.set(r.c.id, m);
-      let l = boxList([...(m.get(mid) || []), ...boxes]);
-      l = soloAll(l);
-      m.set(mid, l);
+      if (bad.length) errors.push(`${al(key)} · ${r.c.name} : Box ${bad.join(", ")} n'existe pas (de 1 à 15, all ou VIP)`);
+      const w = want.get(r.c.id) || { on: new Set(), bx: new Map() };
+      want.set(r.c.id, w);
+      w.on.add(key);
+      const l = soloAll(boxList([...(w.bx.get(mid) || []), ...boxes]));
+      w.bx.set(mid, l);
       // All Inbox et VIP peuvent être à plusieurs, une box numérotée à un seul
       for (const b of l.filter(isNum)) {
         const k = `${mid}|${b}`;
@@ -164,33 +176,25 @@ async function applyTexts(date, slot, texts) {
         owner[k] = r.c.id;
       }
     }
+  }
   if (errors.length) return { errors: [...new Set(errors)] };
 
-  // compte (plateforme) d'une modèle pour un chatteur : le sien, son habituel, celui du shift, sinon le premier de l'app
-  const acctFor = (c, mid) => {
-    const pre = (k) => k.startsWith(mid + "|");
-    const counts = {};
-    D.here.flatMap((s) => s.accts || []).filter(pre).forEach((k) => (counts[k] = (counts[k] || 0) + 1));
-    return (c.shift?.accts || []).find(pre) || Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || D.cat.accounts.find((a) => a.mid === mid)?.key || null;
-  };
   const patch = {};
   const added = [], removed = [], moved = [], boxed = [], warn = [];
-  const inWin = new Set(mids);
+  const inWin = new Set(keys);
   for (const cid of new Set([...D.here.map((s) => s.chatterId), ...want.keys()])) {
     const c = D.byId[cid];
     const entries = D.here.filter((s) => s.chatterId === cid);
-    const w = want.get(cid) || new Map();
+    const w = want.get(cid) || { on: new Set(), bx: new Map() };
     const oldAccts = [...new Set(entries.flatMap((s) => s.accts || []))];
-    const before = midsOf(oldAccts).filter((m) => inWin.has(m));
-    // comptes des modèles hors de la fenêtre : gardés tels quels
-    const accts = oldAccts.filter((k) => !inWin.has(k.split("|")[0]));
-    for (const mid of w.keys()) {
-      const mine = oldAccts.filter((k) => k.startsWith(mid + "|"));
-      const a = mine.length ? mine : [acctFor(c, mid)].filter(Boolean);
-      if (!a.length) errors.push(`${ml(mid)} n'a aucun compte (plateforme) dans l'app`);
-      accts.push(...a);
-    }
-    const after = [...w.keys()];
+    const before = oldAccts.filter((k) => inWin.has(k));
+    const after = [...w.on];
+    // rien à lui dans la fenêtre (pas de compte, ou un compte qui n'y est pas) : on n'y touche pas
+    if (!before.length && !after.length) continue;
+    // comptes hors de la fenêtre : gardés tels quels ; les siens gardent leur ordre
+    const accts = [...oldAccts.filter((k) => !inWin.has(k) || w.on.has(k)), ...after.filter((k) => !oldAccts.includes(k))];
+    // modèles dont ses box se lisent dans la fenêtre : il y était, ou il y est écrit
+    const seenMid = new Set(midsOf([...before, ...after]));
     if (!accts.length) {
       entries.forEach((s) => (patch[s.sid] = null));
       if (entries.length) removed.push(c.name);
@@ -201,14 +205,14 @@ async function applyTexts(date, slot, texts) {
     let changed = false;
     for (const mid of new Set([...mids, ...midsOf(oldAccts)])) {
       const old = boxesOf(entries, mid);
-      const now = inWin.has(mid) ? w.get(mid) || [] : old;
+      const now = seenMid.has(mid) ? w.bx.get(mid) || [] : old;
       if (!same(old, now)) changed = true;
-      if (inWin.has(mid) ? now.length || old.length : now.length) boxes[mid] = now.length ? now : null;
-      if (inWin.has(mid) && w.has(mid) && !same(old, now)) boxed.push(`${c.name} ${now.length ? boxWords(now) : "sans box"}${after.length > 1 ? ` (${D.mName(mid)})` : ""}`);
+      if (seenMid.has(mid) ? now.length || old.length : now.length) boxes[mid] = now.length ? now : null;
+      if (w.bx.has(mid) && !same(old, now)) boxed.push(`${c.name} ${now.length ? boxWords(now) : "sans box"}${w.bx.size > 1 ? ` (${D.mName(mid)})` : ""}`);
     }
     if (!entries.length) {
       patch[appSync.newId()] = { slot, chatterId: cid, accts, boxes: Object.fromEntries(Object.entries(boxes).filter(([, v]) => v)) };
-      added.push(`${c.name} (${after.map(ml).join(", ")})`);
+      added.push(`${c.name} (${after.map(al).join(", ")})`);
       if (D.off.has(cid)) warn.push(`🏖️ ${c.name} est en day off ce jour-là.`);
       continue;
     }
@@ -223,13 +227,13 @@ async function applyTexts(date, slot, texts) {
     if (Object.keys(p).length) patch[e.sid] = p;
     const gone = before.filter((m) => !after.includes(m)), come = after.filter((m) => !before.includes(m));
     if (gone.length || come.length)
-      moved.push(`${c.name} : ${gone.length ? gone.map(ml).join(", ") : "—"} → ${come.length ? come.map(ml).join(", ") : "—"}`);
+      moved.push(`${c.name} : ${gone.length ? gone.map(al).join(", ") : "—"} → ${come.length ? come.map(al).join(", ") : "—"}`);
   }
   if (errors.length) return { errors: [...new Set(errors)] };
   // nombre de box de chaque modèle : la plus haute écrite
   const nbox = {};
   for (const mid of mids) {
-    const top = Math.max(0, ...[...want.values()].flatMap((m) => (m.get(mid) || []).filter(isNum).map(Number)));
+    const top = Math.max(0, ...[...want.values()].flatMap((w) => (w.bx.get(mid) || []).filter(isNum).map(Number)));
     if (top && top !== Number(D.day.nbox?.[`${slot}|${mid}`])) nbox[`${slot}|${mid}`] = top;
   }
   if (!Object.keys(patch).length && !Object.keys(nbox).length) return { lines: ["Rien n'a changé."] };
@@ -270,7 +274,7 @@ async function handle(i) {
   if (id === "pm_fix") {
     const d = drafts.get(i.user.id);
     const texts = d && d.date === date && d.slot === slot ? d.texts : null;
-    return openModal(i, date, slot, texts, texts && Object.keys(texts).length === 1 ? Object.keys(texts) : null);
+    return openModal(i, date, slot, texts, texts && midsOf(Object.keys(texts)).length === 1 ? Object.keys(texts) : null);
   }
   if (id !== "pm_save") return reply(i, { content: "Ce bouton a expiré." });
   if (!ctx.isAdmin(i)) return reply(i, { content: "⛔ Réservé aux admins." });

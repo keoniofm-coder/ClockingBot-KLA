@@ -14,6 +14,7 @@ const dayoff = require("./dayoff");
 const voice = require("./voice");
 const afk = require("./afk");
 const vocalApp = require("./vocal-app");
+const salons = require("./salons");
 const gestion = require("./gestion");
 const chatters = require("./chatters");
 const penalties = require("./penalties");
@@ -1002,6 +1003,8 @@ client.once(Events.ClientReady, async () => {
   afk.start();
   // qui est en vocal et partage son écran, en direct sur l'Accueil de l'app
   vocalApp.start();
+  // salons privés : liste pour l'app, screens de paie, message à ceux qui n'ont pas fait leur Clock In
+  salons.start();
 });
 
 // Clock in en cours oubliés (bot redémarré sans sa mémoire) : retrouvés d'après le pointage de l'app (arrivée
@@ -1653,6 +1656,19 @@ Object.assign(voice.ctx, {
 
 // Vocal et partage d'écran en direct dans l'app
 Object.assign(vocalApp.ctx, { client, guildId: GUILD_ID, namesOf: (uid) => [data.membres[uid]?.name].filter(Boolean) });
+
+// Salons privés des chatteurs (screens de paie, message quand il n'a pas fait son Clock In)
+Object.assign(salons.ctx, {
+  client, guildId: GUILD_ID, getData: () => data, saveData,
+  // prévus sur ce shift, reliés à Discord, sans clock in ni pointage, et pas encore là depuis le shift d'avant
+  missing: async (slot, date) => {
+    const { seen, covering } = clockInsOf(SHIFT_OF_SLOT[slot], date);
+    const voice = client.guilds.cache.get(GUILD_ID)?.voiceStates.cache;
+    return (await appSync.slotStaff(date, slot))
+      .filter((p) => !p.off && p.discordId && !p.mark?.status && !seen.has(p.discordId) && !covering.has(p.discordId) && !data.sessions[p.discordId])
+      .map((p) => ({ cid: p.id, uid: p.discordId, name: p.name, voice: !!voice?.get(p.discordId)?.channelId }));
+  },
+});
 
 // Alertes AFK : écran partagé et messages Wysper pendant le shift (salon Activité Chatteurs)
 Object.assign(afk.ctx, {
