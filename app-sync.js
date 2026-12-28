@@ -39,7 +39,7 @@ async function http(method, path, body, prefer) {
   });
   const text = await res.text();
   if (!res.ok) throw new Error(`Supabase ${method} ${res.status}: ${text}`);
-  return method === "GET" && text ? JSON.parse(text) : null;
+  return text && (method === "GET" || /representation/.test(prefer || "")) ? JSON.parse(text) : null;
 }
 const enc = encodeURIComponent;
 const rest = (method, query, body, prefer) => http(method, `docs?${query}`, body, prefer);
@@ -72,8 +72,8 @@ async function docsBetween(coll, from, to) {
   const rows = await rest("GET", `select=id,data&coll=eq.${enc(coll)}&id=gte.${enc(from)}&id=lte.${enc(to)}`);
   return Object.fromEntries(rows.map((r) => [r.id, r.data || {}]));
 }
-async function collMap(coll) {
-  const rows = await rest("GET", `select=id,data&coll=eq.${enc(coll)}`);
+async function collMap(coll, more = "") {
+  const rows = await rest("GET", `select=id,data&coll=eq.${enc(coll)}${more}`);
   return Object.fromEntries(rows.map((r) => [r.id, r.data || {}]));
 }
 
@@ -82,7 +82,7 @@ let chattersCache = { at: 0, list: [] };
 async function appChatters(force) {
   if (!force && Date.now() - chattersCache.at < 60e3) return chattersCache.list;
   // les wallets sont à part (wallets/<id>) : dans l'app, seuls Kéoni et ceux qu'il autorise les voient
-  const [rows, wal] = await Promise.all([rest("GET", "select=id,data&coll=eq.chatters"), collMap("wallets").catch(() => ({}))]);
+  const [rows, wal] = await Promise.all([rest("GET", "select=id,data&coll=eq.chatters"), collMap("wallets", "&id=not.like.dm~*").catch(() => ({}))]);
   const list = rows
     .map((r) => ({
       id: r.id,
@@ -95,6 +95,9 @@ async function appChatters(force) {
       shift: r.data?.shift && typeof r.data.shift === "object" ? r.data.shift : null,
     }))
     .filter((c) => c.name);
+  // comptes d'une modèle supprimée : plus dans son shift habituel
+  const hab = (await liveOnly({ "": list.filter((c) => c.shift).map((c) => ({ ...c.shift, cid: c.id })) }))[""];
+  for (const { cid, ...sh } of hab) list.find((c) => c.id === cid).shift = sh;
   chattersCache = { at: Date.now(), list };
   return list;
 }
@@ -235,13 +238,40 @@ const planEntries = (doc) =>
   Object.entries(doc?.shifts || {})
     .filter(([, s]) => s && typeof s === "object" && s.chatterId && s.slot)
     .map(([sid, s]) => ({ sid, ...s }));
+// Modèle supprimée dans l'app : ses comptes et ses box restent écrits dans le planning, l'app ne les montre plus, le
+// bot non plus (à partir d'hier ; les jours passés restent tels quels). lists : { date ou "" : [entrées] }.
+// Une modèle inconnue peut aussi venir d'être créée : la liste est relue (au plus toutes les 30 s) avant d'ôter.
+async function liveOnly(lists) {
+  const from = addDays(parisParts(Date.now()).date, -1);
+  const keys = Object.keys(lists).filter((d) => !d || d >= from);
+  const midsIn = (s) => midsOf([...(s.accts || []), ...Object.keys(s.boxes || {})]);
+  try {
+    let { models } = await appCatalog();
+    const unknown = () => keys.some((d) => lists[d].some((s) => midsIn(s).some((m) => !models[m])));
+    if (unknown() && Date.now() - catCache.at > 30e3) {
+      catCache.at = 0;
+      ({ models } = await appCatalog());
+    }
+    if (!Object.keys(models).length || !unknown()) return lists;
+    const live = (s) => {
+      if (midsIn(s).every((m) => models[m])) return s;
+      const e = { ...s, accts: (s.accts || []).filter((k) => models[String(k).split("|")[0]]) };
+      if (s.boxes) e.boxes = Object.fromEntries(Object.entries(s.boxes).filter(([m]) => models[m]));
+      return e;
+    };
+    return { ...lists, ...Object.fromEntries(keys.map((d) => [d, lists[d].map(live)])) };
+  } catch (e) {
+    console.error("Modèles de l'app :", e.message);
+    return lists;
+  }
+}
 async function planOf(date) {
-  return planEntries(await getDoc("plan", date));
+  return (await liveOnly({ [date]: planEntries(await getDoc("plan", date)) }))[date];
 }
 // Planning de plusieurs jours d'un coup : { date: [entrées] }
 async function plansBetween(from, to) {
   const rows = await rest("GET", `select=id,data&coll=eq.plan&id=gte.${enc(from)}&id=lte.${enc(to)}`);
-  return Object.fromEntries(rows.map((r) => [r.id, planEntries(r.data)]));
+  return liveOnly(Object.fromEntries(rows.map((r) => [r.id, planEntries(r.data)])));
 }
 async function offsOn(date) {
   const rows = await rest("GET", `select=data&coll=eq.offs&data->>date=eq.${enc(date)}`);
@@ -337,8 +367,10 @@ async function openCoupures(t = Date.now()) {
 }
 // Tout ce qu'il faut pour afficher le planning d'un jour
 async function planningDay(date) {
-  const [doc, offs, chatters, cat, marks] = await Promise.all([getDoc("plan", date), offsOn(date), appChatters(), appCatalog(), readMarks(date)]);
-  return { date, plan: planEntries(doc), nbox: doc?.nbox || {}, offs: [...offs], chatters, models: cat.models, platName: cat.platName, marks };
+  const [doc, offs, chatters, marks] = await Promise.all([getDoc("plan", date), offsOn(date), appChatters(), readMarks(date)]);
+  const plan = (await liveOnly({ [date]: planEntries(doc) }))[date];
+  const cat = await appCatalog();
+  return { date, plan, nbox: doc?.nbox || {}, offs: [...offs], chatters, models: cat.models, platName: cat.platName, marks };
 }
 // Nombre de box réglé pour un shift et une modèle (depuis Discord) : plan/<date>.nbox { "soir|m-anna": 4 }
 async function boxCounts(date) {
@@ -464,7 +496,9 @@ async function applyHabit(cid, shift, from, { add = false } = {}) {
 // Discord ne touche que le jour concerné.
 async function planTemplate() {
   const d = await getDoc("config", "planning");
-  return d ? Object.fromEntries(Object.entries(d.shifts || {}).filter(([, s]) => s && s.chatterId && s.slot)) : null;
+  if (!d) return null;
+  const l = (await liveOnly({ "": Object.entries(d.shifts || {}).filter(([, s]) => s && s.chatterId && s.slot).map(([sid, s]) => ({ sid, ...s })) }))[""];
+  return Object.fromEntries(l.map(({ sid, ...s }) => [sid, s]));
 }
 const boxesOf = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(String);
 // Ligne complète à écrire sur un jour : les box qu'il n'a plus sont effacées (l'écriture est fusionnée)
@@ -903,6 +937,16 @@ async function openClockIns(t = Date.now(), within = 14 * 3600e3) {
   return out.sort((a, b) => a.in - b.in);
 }
 
+// ---------- Screens de paie à envoyer dans les salons privés (wallets/dm~<id>, voir salons.js) ----------
+async function dmRows() {
+  return rest("GET", `select=id,st:data->>st,at:data->>at,take:data->>take,done:data->>done&coll=eq.wallets&id=like.${enc("dm~")}*`);
+}
+// Prend une demande encore à faire ; false si elle a déjà été prise
+async function dmClaim(id, data) {
+  const rows = await rest("PATCH", `select=id&coll=eq.wallets&id=eq.${enc(id)}&data->>st=eq.todo`, { data, updated_at: new Date().toISOString() }, "return=representation");
+  return !!rows?.length;
+}
+
 // ---------- Envoi du planning demandé depuis l'app ----------
 async function pendingPost() {
   const d = await getDoc("config", "discordPost");
@@ -925,5 +969,5 @@ module.exports = {
   loadBotState, saveBotState, openClockIns,
   norm, parisParts, parisMs, addDays,
   // lecture et écriture directes (synchro Wysper)
-  getDoc, putDoc, mergeDoc, collMap, reattribsWhere, docsBetween,
+  getDoc, putDoc, mergeDoc, collMap, reattribsWhere, docsBetween, dmRows, dmClaim,
 };
