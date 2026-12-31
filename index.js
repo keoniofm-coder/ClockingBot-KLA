@@ -1657,7 +1657,7 @@ Object.assign(voice.ctx, {
 // Vocal et partage d'écran en direct dans l'app
 Object.assign(vocalApp.ctx, { client, guildId: GUILD_ID, namesOf: (uid) => [data.membres[uid]?.name].filter(Boolean) });
 
-// Salons privés des chatteurs (screens de paie, message quand il n'a pas fait son Clock In)
+// Salons privés des chatteurs (screens de paie, message quand il n'a pas fait son Clock In, n'est pas ou plus en vocal, ou ne partage plus son écran)
 Object.assign(salons.ctx, {
   client, guildId: GUILD_ID, getData: () => data, saveData,
   // prévus sur ce shift, reliés à Discord, sans clock in ni pointage, et pas encore là depuis le shift d'avant
@@ -1667,6 +1667,19 @@ Object.assign(salons.ctx, {
     return (await appSync.slotStaff(date, slot))
       .filter((p) => !p.off && p.discordId && !p.mark?.status && !seen.has(p.discordId) && !covering.has(p.discordId) && !data.sessions[p.discordId])
       .map((p) => ({ cid: p.id, uid: p.discordId, name: p.name, voice: !!voice?.get(p.discordId)?.channelId }));
+  },
+  // ceux qui ont fait leur clock in, dans un des vocaux suivis ou pas (comme le 🔊 / 🔇 du salon box) et écran partagé ou pas ;
+  // first : le shift de son clock in, pas le 2e d'un double shift. Serveur pas encore chargé : personne
+  clocked: () =>
+    Object.entries(data.sessions).flatMap(([uid, s]) => {
+      const sh = afk.ctx.shiftOf(uid), v = voiceOf(uid);
+      if (!sh || !v) return [];
+      const screen = !!client.guilds.cache.get(GUILD_ID).voiceStates.cache.get(String(uid))?.streaming;
+      return [{ uid, slot: sh.slot, date: sh.date, start: sh.start, end: sh.end, clockIn: s.clockIn, first: liveShift(s) === s.shift, voice: v === "🔊", screen }];
+    }),
+  who: async (uid) => {
+    const c = await appSync.chatterOf(uid, [data.membres[uid]?.name].filter(Boolean), false).catch(() => null);
+    return c && { cid: c.id, name: c.name };
   },
 });
 
